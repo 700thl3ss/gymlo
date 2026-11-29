@@ -42,6 +42,15 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   }
 }
 
+function vapidKeysMatch(existing: ArrayBuffer | null, expected: Uint8Array): boolean {
+  if (!existing || existing.byteLength !== expected.byteLength) return false;
+  const existingBytes = new Uint8Array(existing);
+  for (let i = 0; i < expected.length; i++) {
+    if (existingBytes[i] !== expected[i]) return false;
+  }
+  return true;
+}
+
 export async function subscribeToWebPush(): Promise<PushSubscription | null> {
   if (
     typeof window === "undefined" ||
@@ -54,10 +63,15 @@ export async function subscribeToWebPush(): Promise<PushSubscription | null> {
 
   try {
     const reg = await navigator.serviceWorker.ready;
+    const convertedVapidKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
     let sub = await reg.pushManager.getSubscription();
 
+    if (sub && !vapidKeysMatch(sub.options?.applicationServerKey ?? null, convertedVapidKey)) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+
     if (!sub) {
-      const convertedVapidKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: convertedVapidKey as unknown as BufferSource,
