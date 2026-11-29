@@ -1,15 +1,32 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { Search, Plus, Dumbbell, BookOpen, X, ChevronRight } from "lucide-react";
+import {
+  MUSCLE_GROUPS,
+  EXERCISE_CATEGORIES,
+  CUSTOM_EXERCISE_CATEGORIES,
+} from "@/lib/constants";
+import { UserProfile } from "./AuthModal";
+import { ExerciseItem } from "@/lib/types";
 
-export function ExerciseLibrary() {
-  const [exercises, setExercises] = useState<any[]>([]);
+interface ExerciseLibraryProps {
+  currentUser?: UserProfile | null;
+  refreshKey?: number;
+  onOpenAuthModal?: () => void;
+}
+
+export function ExerciseLibrary({
+  currentUser,
+  refreshKey = 0,
+  onOpenAuthModal,
+}: ExerciseLibraryProps) {
+  const [exercises, setExercises] = useState<ExerciseItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [selectedMuscle, setSelectedMuscle] = useState("All");
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const [selectedExercise, setSelectedExercise] = useState<any | null>(null);
+  const [selectedExercise, setSelectedExercise] = useState<ExerciseItem | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
 
   const [customName, setCustomName] = useState("");
@@ -18,10 +35,11 @@ export function ExerciseLibrary() {
   const [customEquipment, setCustomEquipment] = useState("");
   const [customInstructions, setCustomInstructions] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
-  const fetchExercises = async () => {
+  const fetchExercises = useCallback(async (isInitial = false) => {
     try {
-      setLoading(true);
+      if (isInitial) setLoading(true);
       const params = new URLSearchParams();
       if (search) params.append("search", search);
       if (selectedMuscle !== "All") params.append("muscle", selectedMuscle);
@@ -35,30 +53,43 @@ export function ExerciseLibrary() {
     } catch (err) {
       console.error(err);
     } finally {
-      setLoading(false);
+      if (isInitial) setLoading(false);
     }
-  };
+  }, [search, selectedMuscle, selectedCategory]);
 
   useEffect(() => {
-    const timer = setTimeout(fetchExercises, 200);
+    const timer = setTimeout(() => {
+      fetchExercises(exercises.length === 0);
+    }, 180);
     return () => clearTimeout(timer);
-  }, [search, selectedMuscle, selectedCategory]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fetchExercises, currentUser?.id, refreshKey]);
+
+  const handleOpenCreate = () => {
+    if (!currentUser) {
+      onOpenAuthModal?.();
+      return;
+    }
+    setCreateError(null);
+    setShowCreateModal(true);
+  };
 
   const handleCreateExercise = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customName.trim()) return;
 
     setIsSubmitting(true);
+    setCreateError(null);
     try {
       const res = await fetch("/api/exercises", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: customName,
+          name: customName.trim(),
           primaryMuscle: customMuscle,
           category: customCategory,
-          equipment: customEquipment || "Standard",
-          instructions: customInstructions,
+          equipment: customEquipment.trim() || "Standard",
+          instructions: customInstructions.trim(),
         }),
       });
       const data = await res.json();
@@ -67,39 +98,16 @@ export function ExerciseLibrary() {
         setCustomName("");
         setCustomEquipment("");
         setCustomInstructions("");
-        fetchExercises();
+        fetchExercises(false);
+      } else {
+        setCreateError(data.error || "Failed to create exercise.");
       }
-    } catch (err) {
-      console.error(err);
+    } catch (err: unknown) {
+      setCreateError(err instanceof Error ? err.message : "Failed to create exercise.");
     } finally {
       setIsSubmitting(false);
     }
   };
-
-  const muscles = [
-    "All",
-    "Chest",
-    "Back",
-    "Shoulders",
-    "Quads",
-    "Hamstrings",
-    "Glutes",
-    "Biceps",
-    "Triceps",
-    "Forearms",
-    "Core",
-    "Calves",
-  ];
-
-  const categories = [
-    "All",
-    "Smith Machine",
-    "Machine",
-    "Barbell",
-    "Dumbbell",
-    "Cable",
-    "Bodyweight",
-  ];
 
   return (
     <div className="space-y-6 pb-24">
@@ -115,7 +123,7 @@ export function ExerciseLibrary() {
         </div>
 
         <button
-          onClick={() => setShowCreateModal(true)}
+          onClick={handleOpenCreate}
           className="px-4 py-2.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] font-bold text-xs transition-colors flex items-center space-x-1.5 self-start sm:self-auto"
         >
           <Plus className="w-4 h-4 stroke-[2.5]" />
@@ -146,7 +154,7 @@ export function ExerciseLibrary() {
 
         {/* Category filters */}
         <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
-          {categories.map((c) => (
+          {EXERCISE_CATEGORIES.map((c) => (
             <button
               key={c}
               onClick={() => setSelectedCategory(c)}
@@ -161,9 +169,9 @@ export function ExerciseLibrary() {
           ))}
         </div>
 
-        {/* Muscle group filters */}
+        {/* Muscle group filters (includes Forearms between Triceps and Core) */}
         <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
-          {muscles.map((m) => (
+          {MUSCLE_GROUPS.map((m) => (
             <button
               key={m}
               onClick={() => setSelectedMuscle(m)}
@@ -300,6 +308,12 @@ export function ExerciseLibrary() {
               </button>
             </div>
 
+            {createError && (
+              <div className="mb-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs p-2.5 rounded-xl">
+                {createError}
+              </div>
+            )}
+
             <form onSubmit={handleCreateExercise} className="space-y-4">
               <div>
                 <label className="text-xs font-bold uppercase text-[var(--muted-foreground)]">Exercise Name *</label>
@@ -321,7 +335,7 @@ export function ExerciseLibrary() {
                     onChange={(e) => setCustomMuscle(e.target.value)}
                     className="w-full mt-1.5 bg-[var(--background)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    {muscles.filter((m) => m !== "All").map((m) => (
+                    {MUSCLE_GROUPS.filter((m) => m !== "All").map((m) => (
                       <option key={m} value={m}>
                         {m}
                       </option>
@@ -335,7 +349,7 @@ export function ExerciseLibrary() {
                     onChange={(e) => setCustomCategory(e.target.value)}
                     className="w-full mt-1.5 bg-[var(--background)] border border-[var(--border)] rounded-xl px-3 py-2 text-sm text-[var(--foreground)] focus:outline-none focus:border-[var(--accent)]"
                   >
-                    {categories.filter((c) => c !== "All").map((c) => (
+                    {CUSTOM_EXERCISE_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
                         {c}
                       </option>

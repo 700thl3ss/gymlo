@@ -1,41 +1,52 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { getSessionUser } from "@/lib/auth";
 
 export async function GET(request: Request) {
   try {
+    const user = await getSessionUser(request);
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get("search") || "";
-    const muscle = searchParams.get("muscle") || "";
-    const category = searchParams.get("category") || "";
+    const search = (searchParams.get("search") || "").trim();
+    const muscle = (searchParams.get("muscle") || "").trim();
+    const category = (searchParams.get("category") || "").trim();
 
-    const where: any = {};
+    const andConditions: Record<string, unknown>[] = [
+      {
+        OR: [
+          { isCustom: false },
+          ...(user ? [{ userId: user.id }] : []),
+        ],
+      },
+    ];
 
     if (search) {
-      where.OR = [
-        { name: { contains: search } },
-        { primaryMuscle: { contains: search } },
-        { equipment: { contains: search } },
-      ];
+      andConditions.push({
+        OR: [
+          { name: { contains: search, mode: "insensitive" } },
+          { primaryMuscle: { contains: search, mode: "insensitive" } },
+          { equipment: { contains: search, mode: "insensitive" } },
+        ],
+      });
     }
 
     if (muscle && muscle !== "All") {
-      where.primaryMuscle = muscle;
+      andConditions.push({ primaryMuscle: muscle });
     }
 
     if (category && category !== "All") {
-      where.category = category;
+      andConditions.push({ category });
     }
 
     const exercises = await prisma.exercise.findMany({
-      where,
+      where: { AND: andConditions },
       orderBy: { name: "asc" },
     });
 
     return NextResponse.json({ success: true, exercises });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to fetch exercises:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to fetch exercises" },
+      { success: false, error: "Failed to fetch exercises" },
       { status: 500 }
     );
   }
@@ -43,8 +54,20 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
+    const user = await getSessionUser(request);
+    if (!user) {
+      return NextResponse.json(
+        { success: false, error: "Please log in or create an account to add custom exercises." },
+        { status: 401 }
+      );
+    }
+
     const body = await request.json();
-    const { name, category, primaryMuscle, equipment, instructions } = body;
+    const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
+    const primaryMuscle = typeof body.primaryMuscle === "string" ? body.primaryMuscle.trim().slice(0, 40) : "";
+    const category = typeof body.category === "string" ? body.category.trim().slice(0, 40) : "Other";
+    const equipment = typeof body.equipment === "string" ? body.equipment.trim().slice(0, 80) : "None";
+    const instructions = typeof body.instructions === "string" ? body.instructions.trim().slice(0, 1000) : "";
 
     if (!name || !primaryMuscle) {
       return NextResponse.json(
@@ -53,7 +76,8 @@ export async function POST(request: Request) {
       );
     }
 
-    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now();
+    const slugBase = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "exercise";
+    const slug = `${slugBase}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const exercise = await prisma.exercise.create({
       data: {
@@ -62,17 +86,17 @@ export async function POST(request: Request) {
         category: category || "Other",
         primaryMuscle,
         equipment: equipment || "None",
-        instructions: instructions || "",
+        instructions,
         isCustom: true,
-        userId: "guest-user",
+        userId: user.id,
       },
     });
 
     return NextResponse.json({ success: true, exercise });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to create exercise:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to create exercise" },
+      { success: false, error: "Failed to create exercise" },
       { status: 500 }
     );
   }

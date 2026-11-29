@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import { sortSetsByRoutineOrder } from "@/lib/workout-helpers";
 
 export async function GET(request: Request) {
   try {
@@ -10,31 +11,49 @@ export async function GET(request: Request) {
     }
     const userId = user.id;
 
+    const { searchParams } = new URL(request.url);
+    const rawLimit = parseInt(searchParams.get("limit") || "120", 10);
+    const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(500, rawLimit)) : 120;
+
     const workouts = await prisma.workoutSession.findMany({
       where: {
         userId,
         completedAt: { not: null },
       },
       include: {
-        routine: true,
+        routine: {
+          include: {
+            exercises: {
+              select: { exerciseId: true, orderIndex: true },
+              orderBy: { orderIndex: "asc" },
+            },
+          },
+        },
         sets: {
           include: {
             exercise: true,
+          },
+          orderBy: {
+            setNumber: "asc",
           },
         },
       },
       orderBy: {
         startedAt: "desc",
       },
+      take,
     });
 
-    // Compute summary stats for each workout
     const enhancedWorkouts = workouts.map((w) => {
+      const sortedSets = w.routine?.exercises?.length
+        ? sortSetsByRoutineOrder(w.sets, w.routine.exercises)
+        : w.sets;
+
       let totalVolume = 0;
       let completedSetsCount = 0;
       const exerciseSet = new Set<string>();
 
-      for (const set of w.sets) {
+      for (const set of sortedSets) {
         if (set.isCompleted) {
           completedSetsCount++;
           totalVolume += set.weight * set.reps;
@@ -44,6 +63,7 @@ export async function GET(request: Request) {
 
       return {
         ...w,
+        sets: sortedSets,
         totalVolume,
         completedSetsCount,
         exerciseNames: Array.from(exerciseSet),
@@ -51,10 +71,10 @@ export async function GET(request: Request) {
     });
 
     return NextResponse.json({ success: true, workouts: enhancedWorkouts });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to fetch workouts:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to fetch workouts" },
+      { success: false, error: "Failed to fetch workouts" },
       { status: 500 }
     );
   }

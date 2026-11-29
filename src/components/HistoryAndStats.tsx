@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   Trophy,
   Activity,
@@ -13,27 +13,57 @@ import {
   Award,
   Trash2,
   Settings2,
-  X,
-  Check,
   Eye,
   EyeOff,
+  Pencil,
+  Check,
+  X,
 } from "lucide-react";
 import { formatTime, calculateEstimated1RM } from "@/lib/utils";
 import { WorkoutCalendar } from "./WorkoutCalendar";
+import { UserProfile } from "./AuthModal";
+import {
+  CardioSessionItem,
+  ExerciseRecordGroup,
+  WorkoutSessionItem,
+  WorkoutSetItem,
+} from "@/lib/types";
+
+interface RecordsApiResponse {
+  records: ExerciseRecordGroup[];
+  stats: {
+    totalWorkouts: number;
+    totalLifetimeVolume: number;
+    totalCompletedSets: number;
+    totalHours: number;
+  };
+}
 
 interface HistoryAndStatsProps {
   unit?: "lbs" | "kg";
-  currentUser?: any;
+  currentUser?: UserProfile | null;
+  refreshKey?: number;
   onOpenAuthModal?: () => void;
 }
 
-export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: HistoryAndStatsProps) {
-  const [workouts, setWorkouts] = useState<any[]>([]);
-  const [cardioSessions, setCardioSessions] = useState<any[]>([]);
-  const [recordsData, setRecordsData] = useState<any | null>(null);
+export function HistoryAndStats({
+  unit = "lbs",
+  currentUser,
+  refreshKey = 0,
+  onOpenAuthModal,
+}: HistoryAndStatsProps) {
+  const [workouts, setWorkouts] = useState<WorkoutSessionItem[]>([]);
+  const [cardioSessions, setCardioSessions] = useState<CardioSessionItem[]>([]);
+  const [recordsData, setRecordsData] = useState<RecordsApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [expandedWorkoutId, setExpandedWorkoutId] = useState<string | null>(null);
   const [historyView, setHistoryView] = useState<"calendar" | "list">("calendar");
+
+  // List-view edit & confirm state
+  const [editingListWorkoutId, setEditingListWorkoutId] = useState<string | null>(null);
+  const [editedListSets, setEditedListSets] = useState<WorkoutSetItem[]>([]);
+  const [savingListEdit, setSavingListEdit] = useState(false);
+  const [confirmDeleteListId, setConfirmDeleteListId] = useState<string | null>(null);
 
   // Customize PR Showcase state
   const [isEditingPrs, setIsEditingPrs] = useState(false);
@@ -42,42 +72,99 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
       try {
         const saved = localStorage.getItem("gymlo_hidden_prs");
         return saved ? JSON.parse(saved) : [];
-      } catch (e) {
+      } catch {
         return [];
       }
     }
     return [];
   });
 
-  const fetchData = async () => {
-    try {
-      setLoading(true);
-      const [workoutsRes, recordsRes, cardioRes] = await Promise.all([
-        fetch("/api/workouts"),
-        fetch("/api/records"),
-        fetch("/api/cardio"),
-      ]);
+  const fetchData = useCallback(
+    async (isInitial = false) => {
+      if (!currentUser) {
+        setWorkouts([]);
+        setCardioSessions([]);
+        setRecordsData(null);
+        setLoading(false);
+        return;
+      }
 
-      const workoutsJson = await workoutsRes.json();
-      const recordsJson = await recordsRes.json();
-      const cardioJson = await cardioRes.json();
+      try {
+        if (isInitial) setLoading(true);
+        const [workoutsRes, recordsRes, cardioRes] = await Promise.all([
+          fetch("/api/workouts"),
+          fetch("/api/records"),
+          fetch("/api/cardio"),
+        ]);
 
-      if (workoutsJson.success) setWorkouts(workoutsJson.workouts || []);
-      if (recordsJson.success) setRecordsData(recordsJson);
-      if (cardioJson.success) setCardioSessions(cardioJson.cardioSessions || []);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
+        const [workoutsJson, recordsJson, cardioJson] = await Promise.all([
+          workoutsRes.json(),
+          recordsRes.json(),
+          cardioRes.json(),
+        ]);
+
+        if (workoutsJson.success) setWorkouts(workoutsJson.workouts || []);
+        if (recordsJson.success) setRecordsData(recordsJson);
+        if (cardioJson.success) setCardioSessions(cardioJson.cardioSessions || []);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (isInitial) setLoading(false);
+      }
+    },
+    [currentUser]
+  );
+
+  useEffect(() => {
+    let active = true;
+
+    const load = async () => {
+      if (!currentUser) {
+        await Promise.resolve();
+        if (!active) return;
+        setWorkouts([]);
+        setCardioSessions([]);
+        setRecordsData(null);
+        setLoading(false);
+        return;
+      }
+
+      try {
+        const [workoutsRes, recordsRes, cardioRes] = await Promise.all([
+          fetch("/api/workouts"),
+          fetch("/api/records"),
+          fetch("/api/cardio"),
+        ]);
+
+        const [workoutsJson, recordsJson, cardioJson] = await Promise.all([
+          workoutsRes.json(),
+          recordsRes.json(),
+          cardioRes.json(),
+        ]);
+
+        if (!active) return;
+        if (workoutsJson.success) setWorkouts(workoutsJson.workouts || []);
+        if (recordsJson.success) setRecordsData(recordsJson);
+        if (cardioJson.success) setCardioSessions(cardioJson.cardioSessions || []);
+      } catch (err) {
+        console.error(err);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    load();
+    return () => {
+      active = false;
+    };
+  }, [currentUser, refreshKey]);
 
   const handleDeleteWorkout = async (id: string) => {
     try {
       const res = await fetch(`/api/workouts/${id}`, { method: "DELETE" });
       const data = await res.json();
       if (data.success) {
-        await fetchData();
+        await fetchData(false);
       }
     } catch (err) {
       console.error("Failed to delete workout:", err);
@@ -89,16 +176,24 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
       const res = await fetch(`/api/cardio/${id}`, { method: "DELETE" });
       const data = await res.json();
       if (data.success) {
-        await fetchData();
+        await fetchData(false);
       }
     } catch (err) {
       console.error("Failed to delete cardio:", err);
     }
   };
 
-  useEffect(() => {
-    fetchData();
-  }, []);
+  const handleUpdateWorkoutSets = async (workoutId: string, sets: WorkoutSetItem[]) => {
+    const res = await fetch(`/api/workouts/${workoutId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sets }),
+    });
+    const data = await res.json();
+    if (data.success) {
+      await fetchData(false);
+    }
+  };
 
   const toggleExpand = (id: string) => {
     setExpandedWorkoutId(expandedWorkoutId === id ? null : id);
@@ -112,12 +207,6 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
   };
 
   const records = recordsData?.records || [];
-  const chartData = recordsData?.volumeChartData || [];
-
-  const maxVolume = chartData.reduce(
-    (max: number, item: any) => Math.max(max, item.volume),
-    1
-  );
 
   return (
     <div className="space-y-6 pb-24">
@@ -125,7 +214,7 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
       {!currentUser && (
         <div className="bg-[var(--secondary)] border border-[var(--border)] rounded-2xl p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <h4 className="font-bold text-sm text-[var(--foreground)]">Log in to view your workouts & PR calendar</h4>
+            <h4 className="font-bold text-sm text-[var(--foreground)]">Log in to view your workouts &amp; PR calendar</h4>
             <p className="text-xs text-[var(--muted-foreground)]">
               Your personal training history, PR trophies, and calendar logs are private to your account.
             </p>
@@ -190,7 +279,6 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
         </div>
       </div>
 
-
       {/* Personal Records Showcase */}
       {records.length > 0 && (
         <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5 space-y-4">
@@ -199,7 +287,7 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
               <Trophy className="w-5 h-5 text-[var(--accent)]" />
               <h3 className="font-bold text-base text-[var(--foreground)]">Personal Records (PRs)</h3>
               <span className="text-xs font-mono text-[var(--muted-foreground)]">
-                ({records.filter((g: any) => !hiddenPrExercises.includes(g.exerciseName)).length}/{records.length})
+                ({records.filter((g) => !hiddenPrExercises.includes(g.exerciseName)).length}/{records.length})
               </span>
             </div>
 
@@ -216,7 +304,6 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
             </button>
           </div>
 
-          {/* Quick Selection Guide when editing */}
           {isEditingPrs && (
             <div className="p-3 rounded-xl bg-[var(--background)] border border-[var(--border)] text-xs flex items-center justify-between gap-2">
               <span className="text-[var(--muted-foreground)]">
@@ -228,7 +315,7 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
                     setHiddenPrExercises([]);
                     try {
                       localStorage.removeItem("gymlo_hidden_prs");
-                    } catch (e) {}
+                    } catch {}
                   }}
                   className="px-2.5 py-1 rounded-lg bg-[var(--secondary)] text-[var(--foreground)] font-semibold hover:border-[var(--accent)] border border-[var(--border)] text-[11px]"
                 >
@@ -240,29 +327,23 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
             {records
-              .filter((group: any) => isEditingPrs || !hiddenPrExercises.includes(group.exerciseName))
-              .map((group: any) => {
+              .filter((group) => isEditingPrs || !hiddenPrExercises.includes(group.exerciseName))
+              .map((group) => {
                 const isHidden = hiddenPrExercises.includes(group.exerciseName);
-                const maxWeightRecord = group.records?.find((r: any) => r.recordType === "MAX_WEIGHT");
-                const prWeight = group.maxWeight || maxWeightRecord?.value || 0;
-                const prReps = group.repsAtMaxWeight || maxWeightRecord?.workoutSet?.reps || 0;
-                const best1RMRecord = group.records?.find((r: any) => r.recordType === "ESTIMATED_1RM");
+                const prWeight = group.maxWeight || 0;
+                const prReps = group.repsAtMaxWeight || 0;
                 const est1RM =
                   group.est1RM ||
-                  best1RMRecord?.value ||
                   (prWeight > 0 ? calculateEstimated1RM(prWeight, prReps || 1) : 0);
 
                 const toggleVisibility = () => {
-                  let updated: string[];
-                  if (isHidden) {
-                    updated = hiddenPrExercises.filter((name) => name !== group.exerciseName);
-                  } else {
-                    updated = [...hiddenPrExercises, group.exerciseName];
-                  }
+                  const updated = isHidden
+                    ? hiddenPrExercises.filter((name) => name !== group.exerciseName)
+                    : [...hiddenPrExercises, group.exerciseName];
                   setHiddenPrExercises(updated);
                   try {
                     localStorage.setItem("gymlo_hidden_prs", JSON.stringify(updated));
-                  } catch (e) {}
+                  } catch {}
                 };
 
                 return (
@@ -338,7 +419,6 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
             <Calendar className="w-5 h-5 text-[var(--accent)]" /> Workout History Log
           </h3>
 
-          {/* View Mode Toggle: Calendar vs List */}
           <div className="flex items-center space-x-1 bg-[var(--secondary)] p-1 rounded-xl border border-[var(--border)] text-xs">
             <button
               onClick={() => setHistoryView("calendar")}
@@ -379,12 +459,15 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
             cardioSessions={cardioSessions}
             onDeleteWorkout={handleDeleteWorkout}
             onDeleteCardio={handleDeleteCardio}
+            onUpdateWorkoutSets={handleUpdateWorkoutSets}
             unit={unit}
           />
         ) : (
           <div className="space-y-3">
             {workouts.map((w) => {
               const isExpanded = expandedWorkoutId === w.id;
+              const isEditing = editingListWorkoutId === w.id;
+              const setsToShow = isEditing ? editedListSets : w.sets || [];
               const completedDate = new Date(w.completedAt || w.startedAt).toLocaleDateString(
                 undefined,
                 {
@@ -401,12 +484,12 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
                 >
                   <div
                     onClick={() => toggleExpand(w.id)}
-                    className="p-4 cursor-pointer hover:bg-[var(--secondary)] transition-colors flex items-center justify-between"
+                    className="p-4 cursor-pointer hover:bg-[var(--secondary)] transition-colors flex items-center justify-between gap-2"
                   >
-                    <div className="space-y-1">
+                    <div className="space-y-1 min-w-0">
                       <div className="flex items-center space-x-2">
-                        <h4 className="text-sm font-bold text-[var(--foreground)]">{w.name}</h4>
-                        <span className="text-[10px] font-mono text-[var(--muted-foreground)]">
+                        <h4 className="text-sm font-bold text-[var(--foreground)] truncate">{w.name}</h4>
+                        <span className="text-[10px] font-mono text-[var(--muted-foreground)] shrink-0">
                           {completedDate}
                         </span>
                       </div>
@@ -425,23 +508,43 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
                       </div>
                     </div>
 
-                    <div className="flex items-center space-x-2">
+                    <div className="flex items-center space-x-2 shrink-0">
+                      {isExpanded && !isEditing && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingListWorkoutId(w.id);
+                            setEditedListSets((w.sets || []).map((s) => ({ ...s })));
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--accent)] border border-[var(--border)] flex items-center space-x-1"
+                          title="Edit sets"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (
-                            confirm(
-                              `Discard "${w.name}" workout session? This will permanently delete it from your history.`
-                            )
-                          ) {
-                            handleDeleteWorkout(w.id);
+                          if (confirmDeleteListId !== w.id) {
+                            setConfirmDeleteListId(w.id);
+                            setTimeout(() => {
+                              setConfirmDeleteListId((prev) => (prev === w.id ? null : prev));
+                            }, 3000);
+                            return;
                           }
+                          setConfirmDeleteListId(null);
+                          handleDeleteWorkout(w.id);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 transition-colors flex items-center space-x-1 border border-transparent hover:border-red-500/20"
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 border ${
+                          confirmDeleteListId === w.id
+                            ? "bg-red-500/15 text-red-400 border-red-500/30"
+                            : "text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 border-transparent hover:border-red-500/20"
+                        }`}
                         title="Discard this workout"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Discard</span>
+                        <span>{confirmDeleteListId === w.id ? "Confirm?" : "Discard"}</span>
                       </button>
                       {isExpanded ? (
                         <ChevronUp className="w-5 h-5 text-[var(--muted-foreground)]" />
@@ -451,32 +554,93 @@ export function HistoryAndStats({ unit = "lbs", currentUser, onOpenAuthModal }: 
                     </div>
                   </div>
 
-                  {/* Expanded Workout Sets Breakdown */}
                   {isExpanded && (
                     <div className="p-4 bg-[var(--background)] border-t border-[var(--border)] space-y-3 text-xs">
                       {w.notes && (
                         <p className="text-[var(--muted-foreground)] italic bg-[var(--card)] p-2.5 rounded-lg border border-[var(--border)]">
-                          "{w.notes}"
+                          &ldquo;{w.notes}&rdquo;
                         </p>
                       )}
 
                       <div className="space-y-2">
-                        {w.sets.map((s: any) => (
+                        {setsToShow.map((s) => (
                           <div
                             key={s.id}
-                            className="flex items-center justify-between py-1.5 px-3 bg-[var(--card)] rounded-lg border border-[var(--border)]"
+                            className="flex items-center justify-between gap-2 py-1.5 px-3 bg-[var(--card)] rounded-lg border border-[var(--border)]"
                           >
-                            <span className="font-semibold text-[var(--foreground)]">
+                            <span className="font-semibold text-[var(--foreground)] truncate">
                               {s.exercise?.name} (Set {s.setNumber})
                             </span>
-                            <div className="font-mono text-[var(--muted-foreground)]">
-                              <span className="text-[var(--accent)] font-bold">{s.weight} {unit}</span> ×{" "}
-                              <span className="text-[var(--foreground)]">{s.reps} reps</span>
-                              {s.rpe && <span className="text-[var(--muted-foreground)] ml-1">@RPE{s.rpe}</span>}
-                            </div>
+                            {isEditing ? (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <input
+                                  type="number"
+                                  inputMode="decimal"
+                                  min="0"
+                                  step="0.5"
+                                  value={s.weight}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                    setEditedListSets((prev) =>
+                                      prev.map((es) => (es.id === s.id ? { ...es, weight: val } : es))
+                                    );
+                                  }}
+                                  className="w-16 text-center font-mono bg-[var(--background)] border border-[var(--border)] rounded px-1.5 py-1 text-xs"
+                                />
+                                <span className="text-[var(--muted-foreground)]">{unit} ×</span>
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min="0"
+                                  step="1"
+                                  value={s.reps}
+                                  onChange={(e) => {
+                                    const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                    setEditedListSets((prev) =>
+                                      prev.map((es) => (es.id === s.id ? { ...es, reps: val } : es))
+                                    );
+                                  }}
+                                  className="w-12 text-center font-mono bg-[var(--background)] border border-[var(--border)] rounded px-1.5 py-1 text-xs"
+                                />
+                              </div>
+                            ) : (
+                              <div className="font-mono text-[var(--muted-foreground)] shrink-0">
+                                <span className="text-[var(--accent)] font-bold">{s.weight} {unit}</span> ×{" "}
+                                <span className="text-[var(--foreground)]">{s.reps} reps</span>
+                                {s.rpe && <span className="text-[var(--muted-foreground)] ml-1">@RPE{s.rpe}</span>}
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
+
+                      {isEditing && (
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingListWorkoutId(null)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold text-[var(--muted-foreground)] hover:bg-[var(--secondary)] flex items-center gap-1"
+                          >
+                            <X className="w-3.5 h-3.5" /> Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingListEdit}
+                            onClick={async () => {
+                              setSavingListEdit(true);
+                              try {
+                                await handleUpdateWorkoutSets(w.id, editedListSets);
+                                setEditingListWorkoutId(null);
+                              } finally {
+                                setSavingListEdit(false);
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--accent)] text-[var(--accent-foreground)] flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" /> {savingListEdit ? "Saving..." : "Save Changes"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

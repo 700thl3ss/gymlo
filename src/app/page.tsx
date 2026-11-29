@@ -8,11 +8,10 @@ import { ExerciseLibrary } from "@/components/ExerciseLibrary";
 import { HistoryAndStats } from "@/components/HistoryAndStats";
 import {
   Play,
-  Dumbbell,
-  Sparkles,
   Layers,
   ChevronRight,
   ArrowRight,
+  AlertCircle,
 } from "lucide-react";
 import { CorgiLogo } from "@/components/CorgiLogo";
 import { CardioSection } from "@/components/CardioSection";
@@ -20,15 +19,25 @@ import { RestTimer } from "@/components/RestTimer";
 import { AuthModal, UserProfile } from "@/components/AuthModal";
 import { ImportRoutineModal } from "@/components/ImportRoutineModal";
 import { getSavedSettings, applyTheme } from "@/lib/settings";
+import { cancelServerTimerPush } from "@/lib/notifications";
+import {
+  PreviousSetItem,
+  RoutineItem,
+  WorkoutSessionItem,
+} from "@/lib/types";
 
 export default function Home() {
   const [activeTab, setActiveTab] = useState<TabType>("workout");
-  const [activeWorkout, setActiveWorkout] = useState<any | null>(null);
-  const [previousPerformances, setPreviousPerformances] = useState<Record<string, any[]>>({});
+  const [activeWorkout, setActiveWorkout] = useState<WorkoutSessionItem | null>(null);
+  const [previousPerformances, setPreviousPerformances] = useState<Record<string, PreviousSetItem[]>>({});
   const [recordsToBeat, setRecordsToBeat] = useState<Record<string, { maxWeight: number; maxReps: number }>>({});
   const [loadingActiveWorkout, setLoadingActiveWorkout] = useState(true);
-  const [routines, setRoutines] = useState<any[]>([]);
+  const [routines, setRoutines] = useState<RoutineItem[]>([]);
   const [settings, setSettings] = useState(() => getSavedSettings());
+  const [bannerError, setBannerError] = useState<string | null>(null);
+
+  // Version counter to refresh History, Routines & Library silently on auth/workout/routine changes
+  const [dataVersion, setDataVersion] = useState(0);
 
   // User Authentication & Session State
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -36,7 +45,12 @@ export default function Home() {
   const [showAuthModal, setShowAuthModal] = useState(false);
 
   // Routine Import from Share Link (?importRoutine=...)
-  const [importRoutineId, setImportRoutineId] = useState<string | null>(null);
+  const [importRoutineId, setImportRoutineId] = useState<string | null>(() => {
+    if (typeof window !== "undefined") {
+      return new URLSearchParams(window.location.search).get("importRoutine");
+    }
+    return null;
+  });
 
   // Global Rest Timer state across all tabs with localStorage persistence
   const [showRestTimer, setShowRestTimer] = useState<boolean>(() => {
@@ -49,7 +63,7 @@ export default function Home() {
             return true;
           }
         }
-      } catch (e) {}
+      } catch {}
     }
     return false;
   });
@@ -63,13 +77,25 @@ export default function Home() {
             return Math.ceil((parsed.targetEndTime - Date.now()) / 1000);
           }
         }
-      } catch (e) {}
+      } catch {}
     }
     return undefined;
   });
   const [restTimerKey, setRestTimerKey] = useState(0);
 
   const handleStartRestTimer = (seconds?: number) => {
+    if (typeof window !== "undefined") {
+      try {
+        const saved = localStorage.getItem("gymlo_active_timer");
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (parsed?.timerId) {
+            cancelServerTimerPush(parsed.timerId);
+          }
+        }
+        localStorage.removeItem("gymlo_active_timer");
+      } catch {}
+    }
     setRestTimerSeconds(seconds);
     setRestTimerKey((k) => k + 1);
     setShowRestTimer(true);
@@ -80,17 +106,14 @@ export default function Home() {
     if (typeof window !== "undefined") {
       try {
         localStorage.removeItem("gymlo_active_timer");
-      } catch (e) {}
+      } catch {}
     }
   };
 
-  // Apply theme on initial load & check current session
+  // Apply theme on initial load & fetch current user session
   useEffect(() => {
-    const s = getSavedSettings();
-    setSettings(s);
-    applyTheme(s.theme);
+    applyTheme(settings.theme);
 
-    // Fetch current user session
     fetch("/api/auth/me")
       .then((res) => res.json())
       .then((data) => {
@@ -100,22 +123,19 @@ export default function Home() {
         }
       })
       .catch(console.error);
-
-    // Check for shared routine URL parameter
-    if (typeof window !== "undefined") {
-      const params = new URLSearchParams(window.location.search);
-      const shareId = params.get("importRoutine");
-      if (shareId) {
-        setImportRoutineId(shareId);
-      }
-    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Fetch active workout — set loadingActiveWorkout only on very first call so subsequent
-  // refreshes (after set completion, tab switch, etc.) don't blank out the screen
-  const fetchActiveWorkout = useCallback(async (isInitialLoad = false) => {
+  useEffect(() => {
+    if (typeof window === "undefined" || settings.theme !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = () => applyTheme("system");
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [settings.theme]);
+
+  const fetchActiveWorkout = useCallback(async () => {
     try {
-      if (isInitialLoad) setLoadingActiveWorkout(true);
       const res = await fetch("/api/workouts/active");
       const data = await res.json();
       if (data.success && data.workout) {
@@ -130,11 +150,10 @@ export default function Home() {
     } catch (err) {
       console.error("Failed to check active workout:", err);
     } finally {
-      if (isInitialLoad) setLoadingActiveWorkout(false);
+      setLoadingActiveWorkout(false);
     }
   }, []);
 
-  // Fetch quick routines for home start view
   const fetchRoutines = useCallback(async () => {
     try {
       const res = await fetch("/api/routines");
@@ -148,17 +167,42 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    fetchActiveWorkout(true);
-    fetchRoutines();
-  }, [fetchActiveWorkout, fetchRoutines]);
+    let active = true;
+    Promise.all([
+      fetch("/api/workouts/active").then((r) => r.json()),
+      fetch("/api/routines").then((r) => r.json()),
+    ])
+      .then(([activeData, routinesData]) => {
+        if (!active) return;
+        if (activeData.success && activeData.workout) {
+          setActiveWorkout(activeData.workout);
+          setPreviousPerformances(activeData.previousPerformances || {});
+          setRecordsToBeat(activeData.recordsToBeat || {});
+        } else {
+          setActiveWorkout(null);
+          setPreviousPerformances({});
+          setRecordsToBeat({});
+        }
+        if (routinesData.success) {
+          setRoutines(routinesData.routines || []);
+        }
+      })
+      .catch(console.error)
+      .finally(() => {
+        if (active) setLoadingActiveWorkout(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  // Start workout from routine
   const startRoutineWorkout = async (routineId: string) => {
     if (!currentUser) {
       setShowAuthModal(true);
       return;
     }
 
+    setBannerError(null);
     try {
       const res = await fetch("/api/workouts/start", {
         method: "POST",
@@ -171,7 +215,7 @@ export default function Home() {
         setActiveTab("workout");
         fetchActiveWorkout();
       } else if (data.error) {
-        alert(data.error);
+        setBannerError(data.error);
         if (data.activeWorkoutId) {
           fetchActiveWorkout();
           setActiveTab("workout");
@@ -179,16 +223,17 @@ export default function Home() {
       }
     } catch (err) {
       console.error(err);
+      setBannerError("Could not start routine workout.");
     }
   };
 
-  // Start empty / quick workout
   const startQuickWorkout = async () => {
     if (!currentUser) {
       setShowAuthModal(true);
       return;
     }
 
+    setBannerError(null);
     try {
       const res = await fetch("/api/workouts/start", {
         method: "POST",
@@ -201,7 +246,7 @@ export default function Home() {
         setActiveTab("workout");
         fetchActiveWorkout();
       } else if (data.error) {
-        alert(data.error);
+        setBannerError(data.error);
         if (data.activeWorkoutId) {
           fetchActiveWorkout();
           setActiveTab("workout");
@@ -209,22 +254,29 @@ export default function Home() {
       }
     } catch (err) {
       console.error(err);
+      setBannerError("Could not start quick workout.");
     }
   };
 
   const handleAuthSuccess = (user: UserProfile) => {
     setCurrentUser(user);
     setIsFirstSetup(false);
+    setBannerError(null);
     fetchActiveWorkout();
     fetchRoutines();
+    setDataVersion((v) => v + 1);
   };
 
   const handleLogout = async () => {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
       setCurrentUser(null);
-      fetchActiveWorkout();
-      fetchRoutines();
+      setActiveWorkout(null);
+      setPreviousPerformances({});
+      setRecordsToBeat({});
+      setRoutines([]);
+      setBannerError(null);
+      setDataVersion((v) => v + 1);
     } catch (err) {
       console.error(err);
     }
@@ -261,7 +313,7 @@ export default function Home() {
         </div>
       )}
 
-      {/* Global Rest Timer Widget — persistent across all tabs and continues ticking in background */}
+      {/* Global Rest Timer Widget */}
       {showRestTimer && (
         <RestTimer
           key={restTimerKey}
@@ -272,6 +324,22 @@ export default function Home() {
 
       {/* Main Content Area */}
       <main className="flex-1 max-w-5xl w-full mx-auto px-4 py-6">
+        {bannerError && (
+          <div className="mb-4 bg-red-500/10 border border-red-500/30 text-red-400 text-xs p-3 rounded-xl flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{bannerError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBannerError(null)}
+              className="font-bold underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         <div className={activeTab === "workout" ? "block" : "hidden"}>
           {loadingActiveWorkout ? (
             <div className="py-20 text-center text-[var(--muted-foreground)] text-sm">
@@ -285,94 +353,103 @@ export default function Home() {
               onWorkoutUpdated={fetchActiveWorkout}
               onWorkoutFinished={() => {
                 fetchActiveWorkout();
+                setDataVersion((v) => v + 1);
                 setActiveTab("history");
               }}
               unit={settings.weightUnit}
               onStartRestTimer={handleStartRestTimer}
+              currentUser={currentUser}
+              onOpenAuthModal={() => setShowAuthModal(true)}
+              onCardioLogged={() => setDataVersion((v) => v + 1)}
             />
           ) : (
-              /* Start Workout Dashboard */
-              <div className="space-y-6 pb-20">
-                {/* Hero Card */}
-                <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-8">
-                  <div className="max-w-xl space-y-4">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
-                      <CorgiLogo size={18} className="text-[var(--accent)]" />
-                      <span>Ready to Lift</span>
-                    </div>
-
-                    <h1 className="text-3xl sm:text-4xl font-black text-[var(--foreground)] tracking-tight">
-                      Log your workout. Beat your numbers.
-                    </h1>
-
-                    <p className="text-sm text-[var(--muted-foreground)] leading-relaxed">
-                      Track sets, reps, weight in lbs, and rest intervals.
-                      Select a routine below or jump straight into an empty workout.
-                    </p>
-
-                    <div className="pt-2 flex flex-wrap gap-3">
-                      <button
-                        onClick={startQuickWorkout}
-                        className="px-6 py-3 rounded-xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] font-bold text-sm transition-opacity flex items-center space-x-2"
-                      >
-                        <Play className="w-4 h-4 fill-current" />
-                        <span>Quick Empty Workout</span>
-                      </button>
-
-                      <button
-                        onClick={() => setActiveTab("routines")}
-                        className="px-5 py-3 rounded-xl bg-[var(--secondary)] hover:opacity-90 text-[var(--foreground)] font-bold text-sm border border-[var(--border)] transition-colors flex items-center space-x-2"
-                      >
-                        <Layers className="w-4 h-4 text-[var(--accent)]" />
-                        <span>Explore Routines</span>
-                      </button>
-                    </div>
+            <div className="space-y-6 pb-20">
+              {/* Hero Card */}
+              <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-6 sm:p-8">
+                <div className="max-w-xl space-y-4">
+                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg text-xs font-bold uppercase tracking-wider bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
+                    <CorgiLogo size={18} className="text-[var(--accent)]" />
+                    <span>Ready to Lift</span>
                   </div>
-                </div>
 
-                {/* Quick Start from Routine Section */}
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-base font-bold text-[var(--foreground)] flex items-center gap-2">
-                      <Layers className="w-4 h-4 text-[var(--accent)]" /> Quick Start from Routine
-                    </h2>
+                  <h1 className="text-3xl sm:text-4xl font-black text-[var(--foreground)] tracking-tight">
+                    Log your workout. Beat your numbers.
+                  </h1>
+
+                  <p className="text-sm text-[var(--muted-foreground)] leading-relaxed">
+                    Track sets, reps, weight in {settings.weightUnit}, and rest intervals.
+                    Select a routine below or jump straight into an empty workout.
+                  </p>
+
+                  <div className="pt-2 flex flex-wrap gap-3">
+                    <button
+                      onClick={startQuickWorkout}
+                      className="px-6 py-3 rounded-xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] font-bold text-sm transition-opacity flex items-center space-x-2"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Quick Empty Workout</span>
+                    </button>
+
                     <button
                       onClick={() => setActiveTab("routines")}
-                      className="text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-0.5"
+                      className="px-5 py-3 rounded-xl bg-[var(--secondary)] hover:opacity-90 text-[var(--foreground)] font-bold text-sm border border-[var(--border)] transition-colors flex items-center space-x-2"
                     >
-                      View All <ChevronRight className="w-3.5 h-3.5" />
+                      <Layers className="w-4 h-4 text-[var(--accent)]" />
+                      <span>Explore Routines</span>
                     </button>
                   </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {routines.slice(0, 3).map((rt) => (
-                      <div
-                        key={rt.id}
-                        onClick={() => startRoutineWorkout(rt.id)}
-                        className="bg-[var(--card)] border border-[var(--border)] hover:border-[var(--accent)] p-4 rounded-xl cursor-pointer transition-colors group flex flex-col justify-between"
-                      >
-                        <div>
-                          <h3 className="font-bold text-sm text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors">
-                            {rt.name}
-                          </h3>
-                          <span className="text-[11px] text-[var(--muted-foreground)] mt-1 block">
-                            {rt.exercises?.length || 0} exercises
-                          </span>
-                        </div>
-                        <div className="mt-4 flex items-center justify-between text-xs font-bold text-[var(--accent)] pt-2 border-t border-[var(--border)]">
-                          <span>Start Routine</span>
-                          <Play className="w-3 h-3 fill-current" />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-                {/* Cardio Section on Workout Dashboard */}
-                <div className="pt-2">
-                  <CardioSection />
                 </div>
               </div>
-            )}
+
+              {/* Quick Start from Routine Section */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold text-[var(--foreground)] flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-[var(--accent)]" /> Quick Start from Routine
+                  </h2>
+                  <button
+                    onClick={() => setActiveTab("routines")}
+                    className="text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] flex items-center gap-0.5"
+                  >
+                    View All <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  {routines.slice(0, 3).map((rt) => (
+                    <div
+                      key={rt.id}
+                      onClick={() => startRoutineWorkout(rt.id)}
+                      className="bg-[var(--card)] border border-[var(--border)] hover:border-[var(--accent)] p-4 rounded-xl cursor-pointer transition-colors group flex flex-col justify-between"
+                    >
+                      <div>
+                        <h3 className="font-bold text-sm text-[var(--foreground)] group-hover:text-[var(--accent)] transition-colors">
+                          {rt.name}
+                        </h3>
+                        <span className="text-[11px] text-[var(--muted-foreground)] mt-1 block">
+                          {rt.exercises?.length || 0} exercises
+                        </span>
+                      </div>
+                      <div className="mt-4 flex items-center justify-between text-xs font-bold text-[var(--accent)] pt-2 border-t border-[var(--border)]">
+                        <span>Start Routine</span>
+                        <Play className="w-3 h-3 fill-current" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Cardio Section on Workout Dashboard */}
+              <div className="pt-2">
+                <CardioSection
+                  currentUser={currentUser}
+                  onOpenAuthModal={() => setShowAuthModal(true)}
+                  onSessionLogged={() => setDataVersion((v) => v + 1)}
+                  refreshKey={dataVersion}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <div className={activeTab === "routines" ? "block" : "hidden"}>
@@ -380,17 +457,25 @@ export default function Home() {
             onStartRoutine={startRoutineWorkout}
             onStartQuickWorkout={startQuickWorkout}
             onRoutinesChanged={fetchRoutines}
+            currentUser={currentUser}
+            refreshKey={dataVersion}
+            onOpenAuthModal={() => setShowAuthModal(true)}
           />
         </div>
 
         <div className={activeTab === "exercises" ? "block" : "hidden"}>
-          <ExerciseLibrary />
+          <ExerciseLibrary
+            currentUser={currentUser}
+            refreshKey={dataVersion}
+            onOpenAuthModal={() => setShowAuthModal(true)}
+          />
         </div>
 
         <div className={activeTab === "history" ? "block" : "hidden"}>
           <HistoryAndStats
             unit={settings.weightUnit}
             currentUser={currentUser}
+            refreshKey={dataVersion}
             onOpenAuthModal={() => setShowAuthModal(true)}
           />
         </div>
@@ -407,21 +492,27 @@ export default function Home() {
       />
 
       {/* Routine Import Modal */}
-      <ImportRoutineModal
-        routineId={importRoutineId}
-        onClose={() => {
-          setImportRoutineId(null);
-          if (typeof window !== "undefined") {
-            const url = new URL(window.location.href);
-            url.searchParams.delete("importRoutine");
-            window.history.replaceState({}, "", url.pathname);
-          }
-        }}
-        onRoutineImported={() => {
-          fetchRoutines();
-          setActiveTab("routines");
-        }}
-      />
+      {importRoutineId && (
+        <ImportRoutineModal
+          key={importRoutineId}
+          routineId={importRoutineId}
+          currentUser={currentUser}
+          onOpenAuthModal={() => setShowAuthModal(true)}
+          onClose={() => {
+            setImportRoutineId(null);
+            if (typeof window !== "undefined") {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("importRoutine");
+              window.history.replaceState({}, "", url.pathname);
+            }
+          }}
+          onRoutineImported={() => {
+            fetchRoutines();
+            setDataVersion((v) => v + 1);
+            setActiveTab("routines");
+          }}
+        />
+      )}
     </div>
   );
 }

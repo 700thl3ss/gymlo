@@ -2,15 +2,15 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
 
-// GET: Preview a routine to import
+// GET: Preview a routine via its opt-in shareCode
 export async function GET(
-  request: Request,
+  _request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await params;
     const routine = await prisma.routine.findUnique({
-      where: { id },
+      where: { shareCode: id },
       include: {
         exercises: {
           include: {
@@ -28,7 +28,7 @@ export async function GET(
 
     if (!routine) {
       return NextResponse.json(
-        { success: false, error: "Routine not found" },
+        { success: false, error: "Shared routine not found or sharing is disabled" },
         { status: 404 }
       );
     }
@@ -37,6 +37,7 @@ export async function GET(
       success: true,
       routine: {
         id: routine.id,
+        shareCode: routine.shareCode,
         name: routine.name,
         description: routine.description,
         creatorName: routine.user?.name || "Gymlo Athlete",
@@ -51,27 +52,32 @@ export async function GET(
         })),
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to fetch share routine:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to preview routine" },
+      { success: false, error: "Failed to preview routine" },
       { status: 500 }
     );
   }
 }
 
-// POST: Clone routine into current user's library
+// POST: Clone routine by shareCode into authenticated user's library
 export async function POST(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
     const user = await getSessionUser(request);
-    const userId = user?.id || "guest-user";
+    if (!user) {
+      return NextResponse.json(
+        { success: false, error: "Please log in or create an account to import routines." },
+        { status: 401 }
+      );
+    }
 
     const { id } = await params;
     const original = await prisma.routine.findUnique({
-      where: { id },
+      where: { shareCode: id },
       include: {
         exercises: {
           orderBy: { orderIndex: "asc" },
@@ -81,21 +87,20 @@ export async function POST(
 
     if (!original) {
       return NextResponse.json(
-        { success: false, error: "Routine not found" },
+        { success: false, error: "Shared routine not found" },
         { status: 404 }
       );
     }
 
-    // Determine next orderIndex for this user
     const userRoutinesCount = await prisma.routine.count({
-      where: { userId },
+      where: { userId: user.id },
     });
 
     const newRoutine = await prisma.routine.create({
       data: {
         name: original.name,
         description: original.description,
-        userId,
+        userId: user.id,
         orderIndex: userRoutinesCount,
         exercises: {
           create: original.exercises.map((re, idx) => ({
@@ -112,15 +117,18 @@ export async function POST(
           include: {
             exercise: true,
           },
+          orderBy: {
+            orderIndex: "asc",
+          },
         },
       },
     });
 
     return NextResponse.json({ success: true, routine: newRoutine });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to clone shared routine:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to import routine" },
+      { success: false, error: "Failed to import routine" },
       { status: 500 }
     );
   }

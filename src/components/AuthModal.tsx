@@ -44,7 +44,7 @@ export function AuthModal({
 
     try {
       const endpoint = tab === "register" ? "/api/auth/register" : "/api/auth/login";
-      const payload: any = { email, password };
+      const payload: { email: string; password: string; name?: string } = { email, password };
       if (tab === "register" && name.trim()) {
         payload.name = name.trim();
       }
@@ -62,8 +62,8 @@ export function AuthModal({
         onAuthSuccess(data.user);
         onClose();
       }
-    } catch (err: any) {
-      setError(err.message || "Failed to connect to the server.");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to connect to the server.");
     } finally {
       setLoading(false);
     }

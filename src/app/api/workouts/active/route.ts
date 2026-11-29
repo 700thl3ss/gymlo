@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import {
+  getLastSessionSetsByExercise,
+  sortSetsByRoutineOrder,
+} from "@/lib/workout-helpers";
 
 export async function GET(request: Request) {
   try {
@@ -32,9 +36,7 @@ export async function GET(request: Request) {
           include: {
             exercise: true,
           },
-          orderBy: [
-            { setNumber: "asc" },
-          ],
+          orderBy: [{ setNumber: "asc" }],
         },
       },
       orderBy: {
@@ -46,73 +48,45 @@ export async function GET(request: Request) {
       return NextResponse.json({ success: true, workout: null });
     }
 
-    // Sort sets in activeSession so they follow routine exercise orderIndex
     if (activeSession.routine?.exercises?.length) {
-      const orderMap = new Map(
-        activeSession.routine.exercises.map((re: any, idx: number) => [
-          re.exerciseId,
-          re.orderIndex ?? idx,
-        ])
+      activeSession.sets = sortSetsByRoutineOrder(
+        activeSession.sets,
+        activeSession.routine.exercises
       );
-      activeSession.sets.sort((a: any, b: any) => {
-        const orderA = orderMap.has(a.exerciseId) ? (orderMap.get(a.exerciseId) as number) : 9999;
-        const orderB = orderMap.has(b.exerciseId) ? (orderMap.get(b.exerciseId) as number) : 9999;
-        if (orderA !== orderB) return orderA - orderB;
-        return a.setNumber - b.setNumber;
-      });
     }
 
     const exerciseIds = Array.from(new Set(activeSession.sets.map((s) => s.exerciseId)));
     const routineId = activeSession.routineId;
 
-    // Batch query 1: all-time completed sets for ALL exercises — for PR (recordsToBeat)
+    // Batch query 1: completed working sets for PR ("PR" badge), scoped to same routineId when present
     const allTimeSets = await prisma.workoutSet.findMany({
       where: {
         exerciseId: { in: exerciseIds },
         isCompleted: true,
+        setType: { not: "WARMUP" },
         workoutSession: {
           userId,
           completedAt: { not: null },
           id: { not: activeSession.id },
-        },
-      },
-      select: {
-        exerciseId: true,
-        weight: true,
-        reps: true,
-      },
-    });
-
-    // Batch query 2: recent sets scoped to same routine (for "Prev:" display)
-    const prevAllSets = await prisma.workoutSet.findMany({
-      where: {
-        exerciseId: { in: exerciseIds },
-        isCompleted: true,
-        workoutSession: {
-          userId,
-          completedAt: { not: null },
-          id: { not: activeSession.id },
-          // Scope to the same routine so upper day variants have independent histories
           ...(routineId ? { routineId } : {}),
         },
       },
-      orderBy: { completedAt: "desc" },
       select: {
         exerciseId: true,
-        setNumber: true,
         weight: true,
         reps: true,
-        setType: true,
-        rpe: true,
       },
     });
 
-    // Group in memory for recordsToBeat (all-time PR per exercise)
-    const previousPerformances: Record<string, any[]> = {};
+    // Batch query 2: sets from the single most recent completed same-routine session, in setNumber asc order
+    const previousPerformances = await getLastSessionSetsByExercise(userId, exerciseIds, {
+      routineId,
+      excludeWorkoutId: activeSession.id,
+    });
+
     const recordsToBeat: Record<string, { maxWeight: number; maxReps: number }> = {};
 
     for (const exId of exerciseIds) {
-      // All-time highest weight
       let highestWeight = 0;
       let repsAtHighestWeight = 0;
       for (const s of allTimeSets) {
@@ -125,10 +99,6 @@ export async function GET(request: Request) {
         }
       }
       recordsToBeat[exId] = { maxWeight: highestWeight, maxReps: repsAtHighestWeight };
-
-      // Previous 5 sets for this exercise from same-routine sessions (already sorted desc by completedAt)
-      const prevSets = prevAllSets.filter((s) => s.exerciseId === exId).slice(0, 5);
-      previousPerformances[exId] = prevSets;
     }
 
     return NextResponse.json({
@@ -137,10 +107,10 @@ export async function GET(request: Request) {
       previousPerformances,
       recordsToBeat,
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to fetch active workout:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to fetch active workout" },
+      { success: false, error: "Failed to fetch active workout" },
       { status: 500 }
     );
   }

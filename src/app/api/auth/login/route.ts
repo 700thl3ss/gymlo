@@ -5,15 +5,33 @@ import {
   createSessionToken,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: Request) {
   try {
+    const ip = getClientIp(request);
+    if (!checkRateLimit(`auth:login:${ip}`, 15, 15 * 60 * 1000)) {
+      return NextResponse.json(
+        { success: false, error: "Too many login attempts. Please wait a few minutes and try again." },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const { email, password } = body;
 
-    if (!email || !password) {
+    if (
+      !email ||
+      typeof email !== "string" ||
+      !EMAIL_REGEX.test(email.trim()) ||
+      !password ||
+      typeof password !== "string" ||
+      password.length > 72
+    ) {
       return NextResponse.json(
-        { success: false, error: "Email and password are required." },
+        { success: false, error: "Valid email and password are required." },
         { status: 400 }
       );
     }
@@ -67,10 +85,10 @@ export async function POST(request: Request) {
     });
 
     return response;
-  } catch (error: any) {
+  } catch (error) {
     console.error("Login error:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to log in" },
+      { success: false, error: "Failed to log in" },
       { status: 500 }
     );
   }

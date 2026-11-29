@@ -17,16 +17,35 @@ export const DEFAULT_SETTINGS: AppSettings = {
   weightUnit: "lbs",
 };
 
+const THEME_COLORS: Record<"marlo" | "dark" | "light", string> = {
+  marlo: "#24201E",
+  dark: "#09090B",
+  light: "#F8FAFC",
+};
+
+export function resolveEffectiveTheme(theme: AppTheme): "marlo" | "dark" | "light" {
+  if (theme === "system") {
+    if (typeof window !== "undefined") {
+      const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+      return prefersDark ? "dark" : "light";
+    }
+    return "marlo";
+  }
+  return theme;
+}
+
 export function getSavedSettings(): AppSettings {
   if (typeof window === "undefined") return DEFAULT_SETTINGS;
   try {
     const raw = localStorage.getItem("gymlo_settings");
     if (!raw) return DEFAULT_SETTINGS;
     const parsed = JSON.parse(raw);
+    const validThemes: AppTheme[] = ["marlo", "dark", "light", "system"];
+    const theme: AppTheme = validThemes.includes(parsed.theme) ? parsed.theme : DEFAULT_SETTINGS.theme;
     return {
-      theme: parsed.theme || DEFAULT_SETTINGS.theme,
-      restPreset1: Number(parsed.restPreset1) || DEFAULT_SETTINGS.restPreset1,
-      restPreset2: Number(parsed.restPreset2) || DEFAULT_SETTINGS.restPreset2,
+      theme,
+      restPreset1: Math.max(10, Math.min(600, Number(parsed.restPreset1) || DEFAULT_SETTINGS.restPreset1)),
+      restPreset2: Math.max(10, Math.min(600, Number(parsed.restPreset2) || DEFAULT_SETTINGS.restPreset2)),
       weightUnit: parsed.weightUnit === "kg" ? "kg" : "lbs",
     };
   } catch {
@@ -47,11 +66,11 @@ export function saveSettings(settings: AppSettings): void {
 export function applyTheme(theme: AppTheme): void {
   if (typeof document === "undefined") return;
 
-  let effectiveTheme = theme;
-  if (theme === "system") {
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    effectiveTheme = prefersDark ? "dark" : "light";
-  }
-
+  const effectiveTheme = resolveEffectiveTheme(theme);
   document.documentElement.setAttribute("data-theme", effectiveTheme);
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute("content", THEME_COLORS[effectiveTheme]);
+  }
 }

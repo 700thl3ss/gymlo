@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import {
   Check,
   Plus,
@@ -11,26 +11,50 @@ import {
   X,
   Search,
   Timer,
-  CheckCircle2,
-  Flame,
-  Target,
+  ArrowLeftRight,
 } from "lucide-react";
 import confetti from "canvas-confetti";
 import { formatTime, formatPlateBreakdown } from "@/lib/utils";
-import { RestTimer } from "./RestTimer";
 import { CorgiLogo } from "./CorgiLogo";
 import { CardioSection } from "./CardioSection";
 import { getSavedSettings } from "@/lib/settings";
+import {
+  MUSCLE_GROUPS,
+  EXERCISE_CATEGORIES,
+  PLATE_QUICK_ADDERS_LBS,
+  SetType,
+  isBarbellExercise,
+  isPlateLoadedExercise,
+} from "@/lib/constants";
+import { UserProfile } from "./AuthModal";
+import {
+  ExerciseItem,
+  PersonalRecordItem,
+  PreviousSetItem,
+  WorkoutSessionItem,
+  WorkoutSetItem,
+} from "@/lib/types";
 
 interface ActiveWorkoutViewProps {
-  workout: any;
-  previousPerformances: Record<string, any[]>;
+  workout: WorkoutSessionItem;
+  previousPerformances: Record<string, PreviousSetItem[]>;
   recordsToBeat?: Record<string, { maxWeight: number; maxReps: number }>;
   onWorkoutUpdated: () => void;
   onWorkoutFinished: () => void;
   unit?: "lbs" | "kg";
   onStartRestTimer?: (seconds?: number) => void;
+  currentUser?: UserProfile | null;
+  onOpenAuthModal?: () => void;
+  onCardioLogged?: () => void;
 }
+
+const SET_TYPE_CYCLE: SetType[] = ["NORMAL", "WARMUP", "DROPSET", "FAILURE"];
+const SET_TYPE_BADGE: Record<SetType, { label: string; cls: string }> = {
+  NORMAL: { label: "", cls: "" },
+  WARMUP: { label: "W", cls: "bg-sky-500/15 text-sky-400 border-sky-500/30" },
+  DROPSET: { label: "D", cls: "bg-purple-500/15 text-purple-400 border-purple-500/30" },
+  FAILURE: { label: "F", cls: "bg-red-500/15 text-red-400 border-red-500/30" },
+};
 
 export function ActiveWorkoutView({
   workout,
@@ -40,48 +64,70 @@ export function ActiveWorkoutView({
   onWorkoutFinished,
   unit = "lbs",
   onStartRestTimer,
+  currentUser,
+  onOpenAuthModal,
+  onCardioLogged,
 }: ActiveWorkoutViewProps) {
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [setsData, setSetsData] = useState<any[]>(workout.sets || []);
+  const [setsData, setSetsData] = useState<WorkoutSetItem[]>(workout.sets || []);
   const [workoutName, setWorkoutName] = useState(workout.name || "Workout");
   const [workoutNotes, setWorkoutNotes] = useState(workout.notes || "");
   const [showAddExerciseModal, setShowAddExerciseModal] = useState(false);
-  const [availableExercises, setAvailableExercises] = useState<any[]>([]);
+  const [swapFromExerciseId, setSwapFromExerciseId] = useState<string | null>(null);
+  const [availableExercises, setAvailableExercises] = useState<ExerciseItem[]>([]);
   const [exerciseSearch, setExerciseSearch] = useState("");
   const [selectedMuscle, setSelectedMuscle] = useState("All");
   const [selectedCategory, setSelectedCategory] = useState("All");
-  const [showRestTimer, setShowRestTimer] = useState(false);
   const [finishModalData, setFinishModalData] = useState<{
     open: boolean;
     duration: number;
     volume: number;
     completedSets: number;
-    newPRs: any[];
+    newPRs: PersonalRecordItem[];
   } | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Inline 2-tap confirmations (replaces native confirm())
+  const [confirmDiscardWorkout, setConfirmDiscardWorkout] = useState(false);
+  const [confirmRemoveExerciseId, setConfirmRemoveExerciseId] = useState<string | null>(null);
+  const [confirmDeleteSetId, setConfirmDeleteSetId] = useState<string | null>(null);
 
   const prevWorkoutIdRef = useRef<string | null>(null);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const cancelPendingAutoSave = useCallback(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     const incoming = workout.sets || [];
     if (workout.id !== prevWorkoutIdRef.current) {
       prevWorkoutIdRef.current = workout.id;
 
-      // Check localStorage for saved in-flight sets
       let initialSets = incoming;
       try {
         const savedSets = localStorage.getItem(`gymlo_active_sets_${workout.id}`);
         if (savedSets) {
-          const parsed = JSON.parse(savedSets);
+          const parsed = JSON.parse(savedSets) as WorkoutSetItem[];
           if (Array.isArray(parsed) && parsed.length > 0) {
-            const parsedMap = new Map(parsed.map((s: any) => [s.id, s]));
-            initialSets = incoming.map((dbSet: any) => {
+            const parsedMap = new Map(parsed.map((s) => [s.id, s]));
+            initialSets = incoming.map((dbSet) => {
               const saved = parsedMap.get(dbSet.id);
               return saved !== undefined
                 ? {
                     ...dbSet,
                     weight: saved.weight !== undefined ? saved.weight : dbSet.weight,
                     reps: saved.reps !== undefined ? saved.reps : dbSet.reps,
+                    setType: saved.setType !== undefined ? saved.setType : dbSet.setType,
                     isCompleted: saved.isCompleted !== undefined ? saved.isCompleted : dbSet.isCompleted,
                     notes: saved.notes !== undefined ? saved.notes : dbSet.notes,
                   }
@@ -89,10 +135,9 @@ export function ActiveWorkoutView({
             });
           }
         }
-      } catch (e) {}
+      } catch {}
       setSetsData(initialSets);
 
-      // Check localStorage for in-flight workout name & notes
       try {
         const savedInfo = localStorage.getItem(`gymlo_active_info_${workout.id}`);
         if (savedInfo) {
@@ -101,63 +146,80 @@ export function ActiveWorkoutView({
           setWorkoutNotes(parsed.notes !== undefined ? parsed.notes : (workout.notes || ""));
           return;
         }
-      } catch (e) {}
+      } catch {}
 
       setWorkoutName(workout.name || "Workout");
       setWorkoutNotes(workout.notes || "");
     } else {
-      // Same workout re-fetched (e.g. after addSet / removeSet / addExercise).
-      // Merge: keep all local in-flight values (weight, reps, isCompleted, notes)
+      // Same workout re-fetched after structural change: merge in-flight edits
       setSetsData((prev) => {
-        const localMap = new Map(prev.map((s: any) => [s.id, s]));
-        const merged = incoming.map((dbSet: any) => {
+        const localMap = new Map(prev.map((s) => [s.id, s]));
+        return incoming.map((dbSet) => {
           const local = localMap.get(dbSet.id);
           return local !== undefined
             ? {
                 ...dbSet,
                 weight: local.weight !== undefined ? local.weight : dbSet.weight,
                 reps: local.reps !== undefined ? local.reps : dbSet.reps,
+                setType: local.setType !== undefined ? local.setType : dbSet.setType,
                 isCompleted: local.isCompleted !== undefined ? local.isCompleted : dbSet.isCompleted,
                 notes: local.notes !== undefined ? local.notes : dbSet.notes,
               }
             : dbSet;
         });
-        return merged;
       });
     }
   }, [workout]);
 
-  // Debounced auto-save to localStorage and database
+  // Debounced auto-save to localStorage and database (works even on 0-set quick workouts)
   useEffect(() => {
-    if (!workout?.id || setsData.length === 0) return;
+    if (!workout?.id) return;
     try {
       localStorage.setItem(`gymlo_active_sets_${workout.id}`, JSON.stringify(setsData));
       localStorage.setItem(
         `gymlo_active_info_${workout.id}`,
         JSON.stringify({ name: workoutName, notes: workoutNotes })
       );
-    } catch (e) {}
+    } catch {}
 
-    const timer = setTimeout(() => {
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
+
+    debounceTimerRef.current = setTimeout(() => {
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
       fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           sets: setsData,
           name: workoutName,
           notes: workoutNotes,
         }),
-      }).catch(console.error);
+      }).catch((err) => {
+        if (err?.name !== "AbortError") {
+          console.error(err);
+        }
+      });
     }, 600);
 
-    return () => clearTimeout(timer);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+    };
   }, [setsData, workoutName, workoutNotes, workout?.id]);
 
   useEffect(() => {
     const startTime = new Date(workout.startedAt).getTime();
     const updateElapsed = () => {
-      const now = Date.now();
-      setElapsedSeconds(Math.max(0, Math.floor((now - startTime) / 1000)));
+      setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startTime) / 1000)));
     };
     updateElapsed();
     const interval = setInterval(updateElapsed, 1000);
@@ -175,30 +237,64 @@ export function ActiveWorkoutView({
     }
   }, [showAddExerciseModal, availableExercises.length]);
 
-  const handleSetChange = (setId: string, field: string, value: any) => {
-    let sanitizedValue = value;
+  const handleSetChange = (setId: string, field: "weight" | "reps", value: string | number) => {
+    let sanitizedValue: string | number = value;
     if (field === "reps") {
       if (value === "") sanitizedValue = "";
-      else sanitizedValue = Math.max(0, parseInt(value, 10) || 0);
+      else sanitizedValue = Math.max(0, parseInt(String(value), 10) || 0);
     } else if (field === "weight") {
       if (value === "") sanitizedValue = "";
-      else sanitizedValue = Math.max(0, parseFloat(value) || 0);
+      else sanitizedValue = Math.max(0, parseFloat(String(value)) || 0);
     }
 
-    setSetsData((prev) =>
-      prev.map((s) => (s.id === setId ? { ...s, [field]: sanitizedValue } : s))
-    );
+    setSetsData((prev) => {
+      const target = prev.find((s) => s.id === setId);
+      const shouldCascadeWeight =
+        field === "weight" &&
+        target &&
+        target.setNumber === 1 &&
+        !target.isCompleted;
+      const oldWeight = target?.weight;
+
+      return prev.map((s) => {
+        if (s.id === setId) {
+          return { ...s, [field]: sanitizedValue };
+        }
+        // Smart Set 1 weight cascade to uncompleted subsequent sets that still hold Set 1's old weight
+        if (
+          shouldCascadeWeight &&
+          s.exerciseId === target.exerciseId &&
+          s.setNumber > 1 &&
+          !s.isCompleted &&
+          s.weight === oldWeight
+        ) {
+          return { ...s, weight: sanitizedValue };
+        }
+        return s;
+      });
+    });
   };
 
   const addWeightToSet = (setId: string, increment: number) => {
     const currentSet = setsData.find((s) => s.id === setId);
-    const currentWeight = parseFloat(currentSet?.weight) || 0;
+    const currentWeight = parseFloat(String(currentSet?.weight ?? 0)) || 0;
     const nextWeight = Math.max(0, Math.round((currentWeight + increment) * 10) / 10);
     handleSetChange(setId, "weight", nextWeight);
   };
 
   const resetSetWeight = (setId: string) => {
     handleSetChange(setId, "weight", 0);
+  };
+
+  const cycleSetType = (setId: string) => {
+    setSetsData((prev) =>
+      prev.map((s) => {
+        if (s.id !== setId) return s;
+        const currIdx = SET_TYPE_CYCLE.indexOf((s.setType as SetType) || "NORMAL");
+        const nextType = SET_TYPE_CYCLE[(currIdx + 1) % SET_TYPE_CYCLE.length];
+        return { ...s, setType: nextType };
+      })
+    );
   };
 
   const handleUpdateExerciseNote = (exerciseId: string, noteValue: string) => {
@@ -220,18 +316,16 @@ export function ActiveWorkoutView({
     if (!targetSet) return;
     const nextCompleted = !targetSet.isCompleted;
 
+    cancelPendingAutoSave();
+
     const updatedSets = setsData.map((s) =>
       s.id === setId ? { ...s, isCompleted: nextCompleted } : s
     );
     setSetsData(updatedSets);
 
-    if (nextCompleted) {
-      if (onStartRestTimer) {
-        const s = getSavedSettings();
-        onStartRestTimer(s.restPreset1);
-      } else {
-        setShowRestTimer(true);
-      }
+    if (nextCompleted && onStartRestTimer) {
+      const s = getSavedSettings();
+      onStartRestTimer(s.restPreset1);
     }
 
     try {
@@ -239,7 +333,7 @@ export function ActiveWorkoutView({
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          sets: [{ id: setId, ...targetSet, isCompleted: nextCompleted }],
+          sets: [{ ...targetSet, isCompleted: nextCompleted }],
         }),
       });
     } catch (err) {
@@ -248,11 +342,12 @@ export function ActiveWorkoutView({
   };
 
   const addSetToExercise = async (exerciseId: string) => {
+    cancelPendingAutoSave();
     try {
       const res = await fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ addSetForExerciseId: exerciseId }),
+        body: JSON.stringify({ sets: setsData, addSetForExerciseId: exerciseId }),
       });
       const data = await res.json();
       if (data.success) {
@@ -264,6 +359,20 @@ export function ActiveWorkoutView({
   };
 
   const removeSet = async (setId: string) => {
+    if (confirmDeleteSetId !== setId) {
+      setConfirmDeleteSetId(setId);
+      setTimeout(() => {
+        setConfirmDeleteSetId((prev) => (prev === setId ? null : prev));
+      }, 3000);
+      return;
+    }
+    setConfirmDeleteSetId(null);
+    cancelPendingAutoSave();
+
+    // Remove locally immediately so debounce can't resurrect it
+    const remainingSets = setsData.filter((s) => s.id !== setId);
+    setSetsData(remainingSets);
+
     try {
       const res = await fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
@@ -279,13 +388,21 @@ export function ActiveWorkoutView({
     }
   };
 
-  const addExercise = async (exerciseId: string) => {
+  const handleSelectModalExercise = async (exerciseId: string) => {
+    cancelPendingAutoSave();
+    const swappingFrom = swapFromExerciseId;
+    setShowAddExerciseModal(false);
+    setSwapFromExerciseId(null);
+
     try {
-      setShowAddExerciseModal(false);
+      const payload = swappingFrom
+        ? { sets: setsData, swapExercise: { fromExerciseId: swappingFrom, toExerciseId: exerciseId } }
+        : { sets: setsData, addExerciseId: exerciseId };
+
       const res = await fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ addExerciseId: exerciseId }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json();
       if (data.success) {
@@ -297,7 +414,16 @@ export function ActiveWorkoutView({
   };
 
   const removeExercise = async (exerciseId: string) => {
-    if (!confirm("Remove this exercise and all its sets from current workout?")) return;
+    if (confirmRemoveExerciseId !== exerciseId) {
+      setConfirmRemoveExerciseId(exerciseId);
+      setTimeout(() => {
+        setConfirmRemoveExerciseId((prev) => (prev === exerciseId ? null : prev));
+      }, 3000);
+      return;
+    }
+    setConfirmRemoveExerciseId(null);
+    cancelPendingAutoSave();
+
     try {
       const res = await fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
@@ -314,7 +440,9 @@ export function ActiveWorkoutView({
   };
 
   const finishWorkout = async () => {
+    cancelPendingAutoSave();
     setIsSaving(true);
+    setActionError(null);
     try {
       const res = await fetch(`/api/workouts/${workout.id}`, {
         method: "PATCH",
@@ -331,7 +459,7 @@ export function ActiveWorkoutView({
         try {
           localStorage.removeItem(`gymlo_active_sets_${workout.id}`);
           localStorage.removeItem(`gymlo_active_info_${workout.id}`);
-        } catch (e) {}
+        } catch {}
 
         let vol = 0;
         let cSets = 0;
@@ -356,16 +484,26 @@ export function ActiveWorkoutView({
           completedSets: cSets,
           newPRs: data.newPRs || [],
         });
+      } else {
+        setActionError(data.error || "Failed to finish workout.");
       }
     } catch (err) {
       console.error("Failed to finish workout:", err);
+      setActionError("Network error while saving workout.");
     } finally {
       setIsSaving(false);
     }
   };
 
   const discardWorkout = async () => {
-    if (!confirm("Discard this workout session?")) return;
+    if (!confirmDiscardWorkout) {
+      setConfirmDiscardWorkout(true);
+      setTimeout(() => setConfirmDiscardWorkout(false), 3500);
+      return;
+    }
+    setConfirmDiscardWorkout(false);
+    cancelPendingAutoSave();
+
     try {
       const res = await fetch(`/api/workouts/${workout.id}`, { method: "DELETE" });
       const data = await res.json();
@@ -373,7 +511,7 @@ export function ActiveWorkoutView({
         try {
           localStorage.removeItem(`gymlo_active_sets_${workout.id}`);
           localStorage.removeItem(`gymlo_active_info_${workout.id}`);
-        } catch (e) {}
+        } catch {}
         onWorkoutFinished();
       }
     } catch (err) {
@@ -381,7 +519,7 @@ export function ActiveWorkoutView({
     }
   };
 
-  const exerciseMap: Record<string, { exercise: any; sets: any[] }> = {};
+  const exerciseMap: Record<string, { exercise: ExerciseItem | undefined; sets: WorkoutSetItem[] }> = {};
   for (const set of setsData) {
     if (!exerciseMap[set.exerciseId]) {
       exerciseMap[set.exerciseId] = {
@@ -392,12 +530,13 @@ export function ActiveWorkoutView({
     exerciseMap[set.exerciseId].sets.push(set);
   }
 
-  // Preserve routine exercise order first, followed by any dynamically added exercises
+  // Strictly preserve routine exercise order first, followed by dynamically added exercises
   const orderedExerciseIds: string[] = [];
   if (workout.routine?.exercises?.length) {
     const routineOrder = [...workout.routine.exercises]
-      .sort((a: any, b: any) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
-      .map((re: any) => re.exerciseId || re.exercise?.id);
+      .sort((a, b) => (a.orderIndex ?? 0) - (b.orderIndex ?? 0))
+      .map((re) => re.exerciseId || re.exercise?.id)
+      .filter((id): id is string => Boolean(id));
     for (const exId of routineOrder) {
       if (exerciseMap[exId] && !orderedExerciseIds.includes(exId)) {
         orderedExerciseIds.push(exId);
@@ -414,10 +553,11 @@ export function ActiveWorkoutView({
     .filter(Boolean);
 
   const filteredExercises = availableExercises.filter((ex) => {
+    const q = exerciseSearch.toLowerCase();
     const matchesSearch =
-      ex.name.toLowerCase().includes(exerciseSearch.toLowerCase()) ||
-      ex.primaryMuscle.toLowerCase().includes(exerciseSearch.toLowerCase()) ||
-      (ex.equipment && ex.equipment.toLowerCase().includes(exerciseSearch.toLowerCase()));
+      ex.name.toLowerCase().includes(q) ||
+      ex.primaryMuscle.toLowerCase().includes(q) ||
+      (ex.equipment && ex.equipment.toLowerCase().includes(q));
     const matchesMuscle =
       selectedMuscle === "All" || ex.primaryMuscle === selectedMuscle;
     const matchesCategory =
@@ -425,33 +565,12 @@ export function ActiveWorkoutView({
     return matchesSearch && matchesMuscle && matchesCategory;
   });
 
-  const muscleFilters = [
-    "All",
-    "Chest",
-    "Back",
-    "Shoulders",
-    "Quads",
-    "Hamstrings",
-    "Glutes",
-    "Biceps",
-    "Triceps",
-    "Core",
-    "Calves",
-  ];
-
-  const categoryFilters = ["All", "Smith Machine", "Machine", "Barbell", "Dumbbell", "Cable", "Bodyweight"];
-
   return (
     <div className="space-y-6 pb-28">
-      {/* Rest Timer (fallback if no parent handler) */}
-      {showRestTimer && !onStartRestTimer && (
-        <RestTimer onClose={() => setShowRestTimer(false)} />
-      )}
-
-      {/* Top Banner & Workout Header */}
-      <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
+      {/* Sticky Top Session Bar (opaque, NO glow) */}
+      <div className="sticky top-16 z-30 bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5 shadow-md">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-1 flex-1 min-w-0">
             <div className="flex items-center space-x-2">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider bg-[var(--secondary)] text-[var(--foreground)] border border-[var(--border)]">
                 <span className="w-2 h-2 rounded-full bg-[var(--accent)]" />
@@ -467,23 +586,16 @@ export function ActiveWorkoutView({
               type="text"
               value={workoutName}
               onChange={(e) => setWorkoutName(e.target.value)}
-              className="text-2xl font-black text-[var(--foreground)] bg-transparent border-b border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none transition-colors w-full"
+              className="text-xl sm:text-2xl font-black text-[var(--foreground)] bg-transparent border-b border-transparent hover:border-[var(--border)] focus:border-[var(--accent)] focus:outline-none transition-colors w-full"
               placeholder="Workout Name..."
             />
           </div>
 
-          {/* Action buttons with Dedicated Rest Button */}
-          <div className="flex items-center space-x-2 flex-wrap gap-y-2 mt-2 sm:mt-0">
-            {/* Rest Button */}
+          {/* Action buttons */}
+          <div className="flex items-center space-x-2 flex-wrap gap-y-2">
             <button
-              onClick={() => {
-                if (onStartRestTimer) {
-                  onStartRestTimer();
-                } else {
-                  setShowRestTimer(true);
-                }
-              }}
-              className="px-4 py-2.5 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--foreground)] hover:border-[var(--accent)] border border-[var(--border)] transition-colors flex items-center space-x-1.5"
+              onClick={() => onStartRestTimer?.()}
+              className="px-3.5 py-2.5 rounded-xl text-sm font-bold bg-[var(--secondary)] text-[var(--foreground)] hover:border-[var(--accent)] border border-[var(--border)] transition-colors flex items-center space-x-1.5"
               title="Open Rest Timer"
             >
               <Timer className="w-4 h-4 text-[var(--accent)]" />
@@ -492,15 +604,19 @@ export function ActiveWorkoutView({
 
             <button
               onClick={discardWorkout}
-              className="px-3.5 py-2.5 rounded-xl text-sm font-bold text-[var(--muted-foreground)] hover:text-red-500 hover:bg-[var(--secondary)] transition-colors"
+              className={`px-3.5 py-2.5 rounded-xl text-sm font-bold transition-colors ${
+                confirmDiscardWorkout
+                  ? "bg-red-500/15 text-red-400 border border-red-500/30"
+                  : "text-[var(--muted-foreground)] hover:text-red-500 hover:bg-[var(--secondary)]"
+              }`}
             >
-              Discard
+              {confirmDiscardWorkout ? "Tap to Discard" : "Discard"}
             </button>
 
             <button
               onClick={finishWorkout}
               disabled={isSaving}
-              className="px-5 py-2.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] font-bold text-sm transition-colors flex items-center space-x-2 active:scale-95 disabled:opacity-50 shadow-sm"
+              className="px-4 sm:px-5 py-2.5 rounded-xl bg-[var(--accent)] hover:opacity-90 text-[var(--accent-foreground)] font-bold text-sm transition-colors flex items-center space-x-2 active:scale-95 disabled:opacity-50 shadow-sm"
             >
               <Check className="w-4 h-4 stroke-[2.5]" />
               <span>{isSaving ? "Saving..." : "Finish Workout"}</span>
@@ -508,14 +624,20 @@ export function ActiveWorkoutView({
           </div>
         </div>
 
+        {actionError && (
+          <div className="mt-3 bg-red-500/10 border border-red-500/30 text-red-400 text-xs p-2.5 rounded-xl">
+            {actionError}
+          </div>
+        )}
+
         {/* Workout Notes */}
-        <div className="mt-4 pt-3 border-t border-[var(--border)]">
+        <div className="mt-3 pt-3 border-t border-[var(--border)]">
           <input
             type="text"
             value={workoutNotes}
             onChange={(e) => setWorkoutNotes(e.target.value)}
             placeholder="Add general workout notes..."
-            className="w-full text-sm text-[var(--foreground)] placeholder-[var(--muted-foreground)] bg-[var(--background)] rounded-xl px-3.5 py-2.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
+            className="w-full text-sm text-[var(--foreground)] placeholder-[var(--muted-foreground)] bg-[var(--background)] rounded-xl px-3.5 py-2 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
           />
         </div>
       </div>
@@ -523,10 +645,10 @@ export function ActiveWorkoutView({
       {/* Exercises List */}
       <div className="space-y-4">
         {orderedExerciseGroups.map(({ exercise, sets }) => {
+          if (!exercise) return null;
           const prevHistory = previousPerformances[exercise.id] || [];
           const serverBeat = recordsToBeat[exercise.id];
 
-          // Compute highest weight & reps from server records or previous performance fallback
           let maxW = serverBeat ? serverBeat.maxWeight : 0;
           let maxR = serverBeat ? serverBeat.maxReps : 0;
           if (maxW === 0 && prevHistory.length > 0) {
@@ -541,21 +663,8 @@ export function ActiveWorkoutView({
           }
           const beatTarget = { maxWeight: maxW, maxReps: maxR };
 
-          const isBarbell =
-            exercise?.category === "Barbell" ||
-            exercise?.name?.toLowerCase().includes("barbell") ||
-            (exercise?.equipment?.toLowerCase().includes("barbell") && !exercise?.name?.toLowerCase().includes("smith"));
-
-          const isPlateLoaded =
-            isBarbell ||
-            exercise?.category === "Smith Machine" ||
-            exercise?.name?.toLowerCase().includes("smith") ||
-            exercise?.name?.toLowerCase().includes("leg press") ||
-            exercise?.name?.toLowerCase().includes("hack squat") ||
-            exercise?.name?.toLowerCase().includes("calf raise") ||
-            exercise?.equipment?.toLowerCase().includes("smith") ||
-            exercise?.equipment?.toLowerCase().includes("leg press") ||
-            exercise?.equipment?.toLowerCase().includes("plate loaded");
+          const isBarbell = isBarbellExercise(exercise);
+          const isPlateLoaded = isPlateLoadedExercise(exercise);
 
           return (
             <div
@@ -563,8 +672,8 @@ export function ActiveWorkoutView({
               className="bg-[var(--card)] border border-[var(--border)] rounded-2xl p-4 sm:p-5"
             >
               {/* Exercise Header */}
-              <div className="flex items-start justify-between pb-3 border-b border-[var(--border)] mb-3">
-                <div className="flex-1">
+              <div className="flex items-start justify-between pb-3 border-b border-[var(--border)] mb-3 gap-2">
+                <div className="flex-1 min-w-0">
                   <h3 className="text-lg font-bold text-[var(--foreground)] flex items-center gap-2">
                     {exercise.name}
                   </h3>
@@ -597,7 +706,7 @@ export function ActiveWorkoutView({
                       </span>
                     )}
 
-                    {/* Open space: Editable Description / Machine Settings */}
+                    {/* Inline Editable Settings / Notes */}
                     <div className="flex-1 min-w-[200px] max-w-lg mt-1 sm:mt-0">
                       <input
                         type="text"
@@ -610,16 +719,38 @@ export function ActiveWorkoutView({
                   </div>
                 </div>
 
-                <button
-                  onClick={() => removeExercise(exercise.id)}
-                  className="text-[var(--muted-foreground)] hover:text-red-500 p-2 rounded-xl hover:bg-[var(--secondary)] transition-colors"
-                  title="Remove exercise"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwapFromExerciseId(exercise.id);
+                      setShowAddExerciseModal(true);
+                    }}
+                    className="text-[var(--muted-foreground)] hover:text-[var(--accent)] p-2 rounded-xl hover:bg-[var(--secondary)] transition-colors"
+                    title="Swap exercise"
+                  >
+                    <ArrowLeftRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removeExercise(exercise.id)}
+                    className={`p-2 rounded-xl transition-colors text-xs font-bold ${
+                      confirmRemoveExerciseId === exercise.id
+                        ? "bg-red-500/15 text-red-400 border border-red-500/30 px-2.5"
+                        : "text-[var(--muted-foreground)] hover:text-red-500 hover:bg-[var(--secondary)]"
+                    }`}
+                    title="Remove exercise"
+                  >
+                    {confirmRemoveExerciseId === exercise.id ? (
+                      "Remove?"
+                    ) : (
+                      <Trash2 className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
               </div>
 
-              {/* Sets Table - LBS UNITS ONLY */}
+              {/* Sets Table */}
               <div className="space-y-2">
                 <div
                   className={`grid gap-2 text-[11px] font-bold text-[var(--muted-foreground)] px-2 uppercase tracking-wider ${
@@ -670,17 +801,30 @@ export function ActiveWorkoutView({
 
                 {sets.map((set, sIdx) => {
                   const prevSet = prevHistory[sIdx];
-                  const currentW = parseFloat(set.weight) || 0;
-                  const currentR = parseInt(set.reps, 10) || 0;
-                  const beatsWeight = beatTarget && beatTarget.maxWeight > 0 && currentW > beatTarget.maxWeight;
-                  const beatsReps = beatTarget && beatTarget.maxReps > 0 && currentR > beatTarget.maxReps;
+                  const currentW = parseFloat(String(set.weight ?? 0)) || 0;
+                  const currentR = parseInt(String(set.reps ?? 0), 10) || 0;
+                  const isWarmup = set.setType === "WARMUP";
+                  const beatsWeight =
+                    !isWarmup &&
+                    beatTarget.maxWeight > 0 &&
+                    currentW > beatTarget.maxWeight;
+                  const beatsReps =
+                    !isWarmup &&
+                    beatTarget.maxWeight > 0 &&
+                    beatTarget.maxReps > 0 &&
+                    currentW >= beatTarget.maxWeight &&
+                    currentR > beatTarget.maxReps;
 
-                  // Plate breakdown per side (subtracting 45lbs for barbell)
                   const plateDisplay = isPlateLoaded
-                    ? (currentW > 0
-                        ? formatPlateBreakdown(currentW, isBarbell)
-                        : (prevSet?.weight ? formatPlateBreakdown(prevSet.weight, isBarbell) : "—"))
+                    ? currentW > 0
+                      ? formatPlateBreakdown(currentW, isBarbell, unit)
+                      : prevSet?.weight
+                      ? formatPlateBreakdown(prevSet.weight, isBarbell, unit)
+                      : "—"
                     : "";
+
+                  const setTypeKey = (set.setType as SetType) || "NORMAL";
+                  const typeBadge = SET_TYPE_BADGE[setTypeKey] || SET_TYPE_BADGE.NORMAL;
 
                   return (
                     <div
@@ -696,9 +840,22 @@ export function ActiveWorkoutView({
                           isPlateLoaded ? "grid-cols-12" : "grid-cols-10"
                         }`}
                       >
-                        <div className="col-span-1 text-center font-bold text-base text-[var(--foreground)]">
-                          {set.setNumber}
-                        </div>
+                        {/* Tappable Set Number cycles NORMAL / WARMUP / DROPSET / FAILURE */}
+                        <button
+                          type="button"
+                          onClick={() => cycleSetType(set.id)}
+                          title="Tap to cycle set type (Normal / Warmup / Dropset / Failure)"
+                          className="col-span-1 flex flex-col items-center justify-center font-bold text-base text-[var(--foreground)] rounded-lg hover:bg-[var(--secondary)] py-1"
+                        >
+                          <span>{set.setNumber}</span>
+                          {typeBadge.label && (
+                            <span
+                              className={`text-[9px] font-black px-1 rounded border leading-tight ${typeBadge.cls}`}
+                            >
+                              {typeBadge.label}
+                            </span>
+                          )}
+                        </button>
 
                         {isPlateLoaded && (
                           <div
@@ -713,12 +870,14 @@ export function ActiveWorkoutView({
                         <div className={`${isPlateLoaded ? "col-span-3" : "col-span-4"} relative`}>
                           <input
                             type="number"
+                            inputMode="decimal"
                             step="0.5"
                             min="0"
+                            onFocus={(e) => e.currentTarget.select()}
                             onKeyDown={(e) => {
                               if (e.key === "-" || e.key === "e") e.preventDefault();
                             }}
-                            value={set.weight || ""}
+                            value={set.weight === "" ? "" : set.weight ?? ""}
                             onChange={(e) =>
                               handleSetChange(set.id, "weight", e.target.value)
                             }
@@ -730,10 +889,10 @@ export function ActiveWorkoutView({
                             }`}
                           />
                           {beatsWeight && (
-                            <span className="absolute -top-1.5 -right-1 flex h-2.5 w-2.5">
-                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
-                            </span>
+                            <span
+                              className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 border border-[var(--card)]"
+                              title="New weight PR"
+                            />
                           )}
                         </div>
 
@@ -741,12 +900,14 @@ export function ActiveWorkoutView({
                         <div className="col-span-3 relative">
                           <input
                             type="number"
+                            inputMode="numeric"
                             step="1"
                             min="0"
+                            onFocus={(e) => e.currentTarget.select()}
                             onKeyDown={(e) => {
                               if (e.key === "-" || e.key === "e") e.preventDefault();
                             }}
-                            value={set.reps || ""}
+                            value={set.reps === "" ? "" : set.reps ?? ""}
                             onChange={(e) =>
                               handleSetChange(set.id, "reps", e.target.value)
                             }
@@ -758,30 +919,43 @@ export function ActiveWorkoutView({
                             }`}
                           />
                           {beatsReps && (
-                            <span className="absolute -top-1.5 -right-1 flex h-2.5 w-2.5">
-                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                              <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-amber-500"></span>
-                            </span>
+                            <span
+                              className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-amber-500 border border-[var(--card)]"
+                              title="Rep PR at max weight"
+                            />
                           )}
                         </div>
 
-                        <div className="col-span-2 flex items-center justify-center space-x-1.5">
+                        <div className="col-span-2 flex items-center justify-center space-x-2">
                           <button
+                            type="button"
                             onClick={() => toggleSetCompleted(set.id)}
-                            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-all ${
+                            className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center transition-all shrink-0 ${
                               set.isCompleted
                                 ? "bg-[var(--accent)] text-[var(--accent-foreground)] shadow-sm"
                                 : "bg-[var(--secondary)] hover:opacity-90 text-[var(--muted-foreground)]"
                             }`}
+                            title="Complete set"
                           >
-                            <Check className={`w-5 h-5 stroke-[2.5] ${set.isCompleted ? "text-[var(--accent-foreground)]" : "text-[var(--muted-foreground)]"}`} />
+                            <Check
+                              className={`w-5 h-5 stroke-[2.5] ${
+                                set.isCompleted
+                                  ? "text-[var(--accent-foreground)]"
+                                  : "text-[var(--muted-foreground)]"
+                              }`}
+                            />
                           </button>
                           <button
+                            type="button"
                             onClick={() => removeSet(set.id)}
-                            className="text-[var(--muted-foreground)] hover:text-red-500 p-1.5 rounded-lg transition-colors"
+                            className={`rounded-lg transition-colors text-[10px] font-bold ${
+                              confirmDeleteSetId === set.id
+                                ? "bg-red-500/15 text-red-400 border border-red-500/30 px-1.5 py-1"
+                                : "text-[var(--muted-foreground)] hover:text-red-500 p-1.5"
+                            }`}
                             title="Delete set"
                           >
-                            <X className="w-4 h-4" />
+                            {confirmDeleteSetId === set.id ? "Del?" : <X className="w-4 h-4" />}
                           </button>
                         </div>
                       </div>
@@ -792,12 +966,12 @@ export function ActiveWorkoutView({
                           <span className="text-[11px] uppercase font-bold tracking-wider text-[var(--muted-foreground)] mr-1">
                             Plates:
                           </span>
-                          {[2.5, 5, 10, 25, 35, 45].map((val) => (
+                          {PLATE_QUICK_ADDERS_LBS.map((val) => (
                             <button
                               key={val}
                               type="button"
                               onClick={() => addWeightToSet(set.id, val)}
-                              title={`Add ${val} lbs`}
+                              title={`Add ${val} ${unit}`}
                               className="px-2.5 py-1 text-xs font-bold font-mono rounded-lg bg-[var(--secondary)] hover:bg-[var(--accent)] hover:text-[var(--accent-foreground)] text-[var(--foreground)] border border-[var(--border)] active:scale-95 transition-all shadow-sm"
                             >
                               +{val}
@@ -834,7 +1008,10 @@ export function ActiveWorkoutView({
 
         {/* Add Exercise Button */}
         <button
-          onClick={() => setShowAddExerciseModal(true)}
+          onClick={() => {
+            setSwapFromExerciseId(null);
+            setShowAddExerciseModal(true);
+          }}
           className="w-full py-4 rounded-xl border border-dashed border-[var(--border)] hover:border-[var(--accent)] hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] font-bold text-sm transition-colors flex items-center justify-center space-x-2"
         >
           <Plus className="w-5 h-5 stroke-[2]" />
@@ -844,21 +1021,31 @@ export function ActiveWorkoutView({
         {/* Dedicated Cardio Section */}
         <CardioSection
           workoutSessionId={workout.id}
-          onSessionLogged={onWorkoutUpdated}
+          currentUser={currentUser}
+          onOpenAuthModal={onOpenAuthModal}
+          onSessionLogged={() => {
+            onWorkoutUpdated();
+            onCardioLogged?.();
+          }}
         />
       </div>
 
-      {/* Add Exercise Modal (Search Button & Filter Chips) */}
+      {/* Add / Swap Exercise Modal */}
       {showAddExerciseModal && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl w-full max-w-lg max-h-[85vh] flex flex-col shadow-2xl">
             <div className="p-4 border-b border-[var(--border)] flex items-center justify-between">
               <div className="flex items-center space-x-2">
                 <Dumbbell className="w-5 h-5 text-[var(--accent)]" />
-                <h3 className="font-bold text-base text-[var(--foreground)]">Select Exercise</h3>
+                <h3 className="font-bold text-base text-[var(--foreground)]">
+                  {swapFromExerciseId ? "Swap Exercise" : "Select Exercise"}
+                </h3>
               </div>
               <button
-                onClick={() => setShowAddExerciseModal(false)}
+                onClick={() => {
+                  setShowAddExerciseModal(false);
+                  setSwapFromExerciseId(null);
+                }}
                 className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] p-1 rounded-lg hover:bg-[var(--secondary)]"
               >
                 <X className="w-5 h-5" />
@@ -866,7 +1053,6 @@ export function ActiveWorkoutView({
             </div>
 
             <div className="p-4 border-b border-[var(--border)] space-y-3">
-              {/* Search Bar with Search Icon */}
               <div className="relative">
                 <Search className="w-4 h-4 absolute left-3 top-3 text-[var(--muted-foreground)]" />
                 <input
@@ -886,9 +1072,8 @@ export function ActiveWorkoutView({
                 )}
               </div>
 
-              {/* Category Pills (Smith Machine, Machine, etc.) */}
               <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
-                {categoryFilters.map((c) => (
+                {EXERCISE_CATEGORIES.map((c) => (
                   <button
                     key={c}
                     onClick={() => setSelectedCategory(c)}
@@ -903,9 +1088,8 @@ export function ActiveWorkoutView({
                 ))}
               </div>
 
-              {/* Muscle Pills */}
               <div className="flex gap-1.5 overflow-x-auto pb-1 text-xs">
-                {muscleFilters.map((m) => (
+                {MUSCLE_GROUPS.map((m) => (
                   <button
                     key={m}
                     onClick={() => setSelectedMuscle(m)}
@@ -930,7 +1114,7 @@ export function ActiveWorkoutView({
                 filteredExercises.map((ex) => (
                   <button
                     key={ex.id}
-                    onClick={() => addExercise(ex.id)}
+                    onClick={() => handleSelectModalExercise(ex.id)}
                     className="w-full text-left p-3 rounded-xl hover:bg-[var(--secondary)] transition-colors flex items-center justify-between group"
                   >
                     <div>
@@ -949,7 +1133,11 @@ export function ActiveWorkoutView({
                         )}
                       </div>
                     </div>
-                    <Plus className="w-4 h-4 text-[var(--muted-foreground)] group-hover:text-[var(--foreground)] transition-colors" />
+                    {swapFromExerciseId ? (
+                      <ArrowLeftRight className="w-4 h-4 text-[var(--muted-foreground)] group-hover:text-[var(--accent)] transition-colors" />
+                    ) : (
+                      <Plus className="w-4 h-4 text-[var(--muted-foreground)] group-hover:text-[var(--foreground)] transition-colors" />
+                    )}
                   </button>
                 ))
               )}
@@ -958,7 +1146,7 @@ export function ActiveWorkoutView({
         </div>
       )}
 
-      {/* Workout Finished Celebration Modal - LBS ONLY */}
+      {/* Workout Finished Celebration Modal */}
       {finishModalData?.open && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
           <div className="bg-[var(--card)] border border-[var(--border)] rounded-2xl w-full max-w-md p-6 text-center shadow-2xl">
@@ -999,7 +1187,7 @@ export function ActiveWorkoutView({
                   <span>NEW PERSONAL RECORDS!</span>
                 </div>
                 <div className="space-y-1">
-                  {finishModalData.newPRs.map((pr: any) => (
+                  {finishModalData.newPRs.map((pr) => (
                     <div key={pr.id} className="flex justify-between items-center text-xs">
                       <span className="text-[var(--foreground)] font-semibold">{pr.exercise?.name}</span>
                       <span className="font-mono font-bold text-[var(--accent)]">

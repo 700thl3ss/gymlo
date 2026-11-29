@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "src/app/api/queues/timer/route.ts": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "rest-timers",
+          "retryAfterSeconds": 10,
+          "maxDeliveries": 3
+        }
+      ]
+    }
+  }
+}

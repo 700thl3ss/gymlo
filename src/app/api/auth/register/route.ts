@@ -5,28 +5,41 @@ import {
   createSessionToken,
   SESSION_COOKIE_NAME,
 } from "@/lib/auth";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function POST(request: Request) {
   try {
+    const ip = getClientIp(request);
+    if (!checkRateLimit(`auth:register:${ip}`, 10, 15 * 60 * 1000)) {
+      return NextResponse.json(
+        { success: false, error: "Too many registration attempts. Please try again later." },
+        { status: 429 }
+      );
+    }
+
     const body = await request.json();
     const { email, password, name } = body;
 
-    if (!email || typeof email !== "string" || !email.includes("@")) {
+    if (!email || typeof email !== "string" || !EMAIL_REGEX.test(email.trim()) || email.length > 254) {
       return NextResponse.json(
         { success: false, error: "Please enter a valid email address." },
         { status: 400 }
       );
     }
 
-    if (!password || typeof password !== "string" || password.length < 6) {
+    if (!password || typeof password !== "string" || password.length < 6 || password.length > 72) {
       return NextResponse.json(
-        { success: false, error: "Password must be at least 6 characters long." },
+        { success: false, error: "Password must be between 6 and 72 characters long." },
         { status: 400 }
       );
     }
 
     const normalizedEmail = email.trim().toLowerCase();
-    const displayName = (name && typeof name === "string" ? name.trim() : "") || normalizedEmail.split("@")[0];
+    const displayName =
+      (name && typeof name === "string" ? name.trim().slice(0, 80) : "") ||
+      normalizedEmail.split("@")[0].slice(0, 80);
 
     // Check if an existing real user with a password already has this email
     const existingUser = await prisma.user.findFirst({
@@ -52,8 +65,7 @@ export async function POST(request: Request) {
     let finalUser: { id: string; email: string | null; name: string };
 
     if (realUserCount === 0) {
-      // 🌟 THIS IS THE ORIGINAL APP OWNER (YOU)!
-      // Seamlessly claim and attach all existing 5 routines, 5 workouts, 88 sets, 56 PRs!
+      // Original app owner claims guest-user progress
       const claimedUser = await prisma.user.upsert({
         where: { id: "guest-user" },
         update: {
@@ -72,8 +84,6 @@ export async function POST(request: Request) {
 
       finalUser = claimedUser;
     } else {
-      // 🌟 THIS IS A FRIEND SIGNING UP!
-      // Create a fresh isolated user account
       const newUser = await prisma.user.create({
         data: {
           email: normalizedEmail,
@@ -83,7 +93,6 @@ export async function POST(request: Request) {
         select: { id: true, email: true, name: true },
       });
 
-      // Seed starter routines for the friend
       try {
         await seedStarterRoutinesForUser(newUser.id);
       } catch (err) {
@@ -93,7 +102,6 @@ export async function POST(request: Request) {
       finalUser = newUser;
     }
 
-    // Create session token and set cookie
     const token = await createSessionToken({
       userId: finalUser.id,
       email: finalUser.email,
@@ -117,18 +125,18 @@ export async function POST(request: Request) {
     });
 
     return response;
-  } catch (error: any) {
+  } catch (error) {
     console.error("Registration error:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to create account" },
+      { success: false, error: "Failed to create account" },
       { status: 500 }
     );
   }
 }
 
 async function seedStarterRoutinesForUser(userId: string) {
-  // Grab standard exercises for basic Push / Pull / Leg templates
   const allExercises = await prisma.exercise.findMany({
+    where: { isCustom: false },
     select: { id: true, name: true, category: true, primaryMuscle: true },
   });
 
@@ -147,7 +155,6 @@ async function seedStarterRoutinesForUser(userId: string) {
   const legCurl = findEx("Leg Curl");
   const calf = findEx("Calf Raise");
 
-  // Push Routine
   const pushExList = [bench, incline, lateral, tricep].filter(Boolean);
   if (pushExList.length > 0) {
     await prisma.routine.create({
@@ -160,7 +167,7 @@ async function seedStarterRoutinesForUser(userId: string) {
           create: pushExList.map((e, idx) => ({
             exerciseId: e!.id,
             orderIndex: idx,
-            targetSets: 3,
+            targetSets: 2,
             targetReps: "8-12",
           })),
         },
@@ -168,7 +175,6 @@ async function seedStarterRoutinesForUser(userId: string) {
     });
   }
 
-  // Pull Routine
   const pullExList = [latPull, row, curl].filter(Boolean);
   if (pullExList.length > 0) {
     await prisma.routine.create({
@@ -181,7 +187,7 @@ async function seedStarterRoutinesForUser(userId: string) {
           create: pullExList.map((e, idx) => ({
             exerciseId: e!.id,
             orderIndex: idx,
-            targetSets: 3,
+            targetSets: 2,
             targetReps: "8-12",
           })),
         },
@@ -189,7 +195,6 @@ async function seedStarterRoutinesForUser(userId: string) {
     });
   }
 
-  // Leg Routine
   const legExList = [legPress, legExt, legCurl, calf].filter(Boolean);
   if (legExList.length > 0) {
     await prisma.routine.create({
@@ -202,7 +207,7 @@ async function seedStarterRoutinesForUser(userId: string) {
           create: legExList.map((e, idx) => ({
             exerciseId: e!.id,
             orderIndex: idx,
-            targetSets: 3,
+            targetSets: 2,
             targetReps: "10-15",
           })),
         },

@@ -33,7 +33,6 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   try {
     const permission = await Notification.requestPermission();
     if (permission === "granted") {
-      // Auto-subscribe to Web Push
       await subscribeToWebPush();
     }
     return permission;
@@ -43,16 +42,10 @@ export async function requestNotificationPermission(): Promise<NotificationPermi
   }
 }
 
-export function getNotificationPermission(): NotificationPermission | "unsupported" {
-  if (typeof window === "undefined" || !("Notification" in window)) {
-    return "unsupported";
-  }
-  return Notification.permission;
-}
-
 export async function subscribeToWebPush(): Promise<PushSubscription | null> {
   if (
     typeof window === "undefined" ||
+    !VAPID_PUBLIC_KEY ||
     !("serviceWorker" in navigator) ||
     !("PushManager" in window)
   ) {
@@ -67,7 +60,7 @@ export async function subscribeToWebPush(): Promise<PushSubscription | null> {
       const convertedVapidKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
       sub = await reg.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: convertedVapidKey as any,
+        applicationServerKey: convertedVapidKey as unknown as BufferSource,
       });
     }
 
@@ -79,7 +72,7 @@ export async function subscribeToWebPush(): Promise<PushSubscription | null> {
 }
 
 // Schedules a server-side push notification that will be delivered by Apple APNs
-// even if the user is in TikTok, listening to music, or phone is locked!
+// even if the user switches apps or locks their phone.
 export async function scheduleServerTimerPush(
   timerId: string,
   delaySeconds: number,
@@ -109,46 +102,14 @@ export async function scheduleServerTimerPush(
 }
 
 export async function cancelServerTimerPush(timerId: string) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined" || !timerId) return;
   try {
     fetch("/api/timer/cancel", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ timerId }),
     }).catch(() => {});
-  } catch (err) {}
-}
-
-// Single deduplicated local notification (used when app is active in foreground)
-export async function sendRestTimerNotification(
-  title = "Rest Timer Done! 🔔",
-  body = "Time for your next set. Let's get it!"
-) {
-  if (typeof window === "undefined" || !("Notification" in window)) return;
-  if (Notification.permission !== "granted") return;
-
-  const options: any = {
-    body,
-    icon: "/icon-192.png",
-    badge: "/icon-192.png",
-    tag: "gymlo-rest-timer", // Deduplicates: ensures only 1 notification is shown
-    renotify: false,
-    vibrate: [250, 100, 250, 100, 300],
-  };
-
-  try {
-    if ("serviceWorker" in navigator) {
-      const reg = await navigator.serviceWorker.ready;
-      if (reg && reg.showNotification) {
-        await reg.showNotification(title, options);
-        return;
-      }
-    }
-  } catch (err) {}
-
-  try {
-    new Notification(title, options);
-  } catch (err) {}
+  } catch {}
 }
 
 // Pleasant ambient chime that does NOT pause Spotify or Apple Music
@@ -156,15 +117,17 @@ export function playTimerChime() {
   if (typeof window === "undefined") return;
 
   try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    const AudioContextClass =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextClass) return;
     const ctx = new AudioContextClass();
 
     // Respect ambient audio session so Spotify/Apple Music is NOT stopped
     if ("audioSession" in navigator) {
       try {
-        (navigator as any).audioSession.type = "ambient";
-      } catch (e) {}
+        (navigator as unknown as { audioSession: { type: string } }).audioSession.type = "ambient";
+      } catch {}
     }
 
     const tones = [
@@ -191,6 +154,11 @@ export function playTimerChime() {
       osc.stop(ctx.currentTime + start + duration);
     });
 
+    // Close AudioContext after chime completes so repeated sets don't exhaust browser contexts
+    setTimeout(() => {
+      ctx.close().catch(() => {});
+    }, 800);
+
     if (navigator.vibrate) {
       navigator.vibrate([250, 100, 250, 100, 300]);
     }
@@ -199,19 +167,19 @@ export function playTimerChime() {
   }
 }
 
-export async function requestScreenWakeLock(): Promise<any> {
+export async function requestScreenWakeLock(): Promise<WakeLockSentinel | null> {
   if (typeof window === "undefined" || !("wakeLock" in navigator)) return null;
   try {
-    const lock = await (navigator as any).wakeLock.request("screen");
+    const lock = await navigator.wakeLock.request("screen");
     return lock;
-  } catch (err) {
+  } catch {
     return null;
   }
 }
 
-export function releaseScreenWakeLock(lock: any) {
+export function releaseScreenWakeLock(lock: WakeLockSentinel | null) {
   if (!lock) return;
   try {
     lock.release().catch(() => {});
-  } catch (err) {}
+  } catch {}
 }

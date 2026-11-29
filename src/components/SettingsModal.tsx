@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { X, Settings as SettingsIcon, Sun, Moon, Laptop, Palette, Timer, Check, User as UserIcon } from "lucide-react";
 import { AppTheme, AppSettings, WeightUnit, getSavedSettings, saveSettings } from "@/lib/settings";
 import { CorgiLogo } from "./CorgiLogo";
@@ -21,22 +21,11 @@ export function SettingsModal({
   currentUser,
   onOpenAuthModal,
 }: SettingsModalProps) {
-  const [settings, setSettings] = useState<AppSettings>(getSavedSettings());
+  const [settings] = useState<AppSettings>(getSavedSettings);
   const [preset1, setPreset1] = useState(settings.restPreset1);
   const [preset2, setPreset2] = useState(settings.restPreset2);
   const [selectedTheme, setSelectedTheme] = useState<AppTheme>(settings.theme);
   const [selectedUnit, setSelectedUnit] = useState<WeightUnit>(settings.weightUnit || "lbs");
-
-  useEffect(() => {
-    if (isOpen) {
-      const current = getSavedSettings();
-      setSettings(current);
-      setPreset1(current.restPreset1);
-      setPreset2(current.restPreset2);
-      setSelectedTheme(current.theme);
-      setSelectedUnit(current.weightUnit || "lbs");
-    }
-  }, [isOpen]);
 
   if (!isOpen) return null;
 

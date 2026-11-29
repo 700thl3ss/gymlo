@@ -158,15 +158,17 @@ export function Navbar({
 
 
       {/* Settings Dialog */}
-      <SettingsModal
-        isOpen={showSettings}
-        onClose={() => setShowSettings(false)}
-        onSettingsSaved={(newSettings) => {
-          if (onSettingsChanged) onSettingsChanged(newSettings);
-        }}
-        currentUser={currentUser}
-        onOpenAuthModal={onOpenAuthModal}
-      />
+      {showSettings && (
+        <SettingsModal
+          isOpen={showSettings}
+          onClose={() => setShowSettings(false)}
+          onSettingsSaved={(newSettings) => {
+            if (onSettingsChanged) onSettingsChanged(newSettings);
+          }}
+          currentUser={currentUser}
+          onOpenAuthModal={onOpenAuthModal}
+        />
+      )}
     </>
   );
 }

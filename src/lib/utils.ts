@@ -6,8 +6,9 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatTime(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
+  const safe = Math.max(0, Math.floor(seconds || 0));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
@@ -23,47 +24,64 @@ export function calculateEstimated1RM(weight: number, reps: number): number {
 }
 
 /**
- * Calculates plate breakdown per side in standard gym plates (45, 35, 25, 10, 5, 2.5 lbs).
- * For barbells, always subtracts 45 lbs for the bar.
- * For plate-loaded machines (e.g. Leg Press), weight is divided equally per side (0 bar weight).
+ * Calculates plate breakdown per side.
+ * Default lbs: standard gym plates (45, 35, 25, 10, 5, 2.5 lbs) with 45 lb barbell deduction.
+ * When unit === "kg": standard kg plates (25, 20, 15, 10, 5, 2.5, 1.25 kg) with 20 kg barbell deduction.
+ * For plate-loaded machines (e.g. Leg Press, Smith Machine), weight is divided equally per side (0 bar weight).
  */
 export function formatPlateBreakdown(
   totalWeight: number,
-  isBarbell: boolean = false
+  isBarbell: boolean = false,
+  unit: "lbs" | "kg" = "lbs"
 ): string {
   if (totalWeight <= 0) return "—";
 
+  const barWeight = unit === "kg" ? 20 : 45;
   let weightToDistribute = totalWeight;
+
   if (isBarbell) {
-    if (totalWeight < 45) return "Bar only";
-    if (totalWeight === 45) return "Empty bar";
-    weightToDistribute = totalWeight - 45; // subtract 45lb barbell
+    if (totalWeight < barWeight) return "Bar only";
+    if (totalWeight === barWeight) return "Empty bar";
+    weightToDistribute = totalWeight - barWeight;
   }
 
-  // Weight loaded on each side
   const perSide = weightToDistribute / 2;
   if (perSide <= 0) return "—";
 
-  const availablePlates = [45, 35, 25, 10, 5, 2.5];
+  const availablePlates =
+    unit === "kg" ? [25, 20, 15, 10, 5, 2.5, 1.25] : [45, 35, 25, 10, 5, 2.5];
+
   let remaining = perSide;
   const platesUsed: Record<number, number> = {};
 
   for (const plate of availablePlates) {
-    const count = Math.floor(remaining / plate);
+    const count = Math.floor(remaining / plate + 1e-9);
     if (count > 0) {
       platesUsed[plate] = count;
-      remaining = Math.round((remaining - count * plate) * 10) / 10;
+      remaining = Math.round((remaining - count * plate) * 100) / 100;
     }
   }
 
   const parts: string[] = [];
-  if (platesUsed[45]) {
+  if (unit === "lbs" && platesUsed[45]) {
     parts.push(platesUsed[45] === 1 ? "1 plate" : `${platesUsed[45]} plates`);
   }
-  for (const plate of [35, 25, 10, 5, 2.5]) {
+
+  const secondaryPlates =
+    unit === "kg" ? [25, 20, 15, 10, 5, 2.5, 1.25] : [35, 25, 10, 5, 2.5];
+
+  for (const plate of secondaryPlates) {
     if (platesUsed[plate]) {
-      parts.push(platesUsed[plate] > 1 ? `${platesUsed[plate]}×${plate}s` : `${plate}s`);
+      if (unit === "lbs") {
+        parts.push(platesUsed[plate] > 1 ? `${platesUsed[plate]}×${plate}s` : `${plate}s`);
+      } else {
+        parts.push(platesUsed[plate] > 1 ? `${platesUsed[plate]}×${plate}` : `${plate}`);
+      }
     }
+  }
+
+  if (remaining >= 0.5) {
+    parts.push(`+${remaining}`);
   }
 
   if (parts.length === 0) {
@@ -72,4 +90,3 @@ export function formatPlateBreakdown(
 
   return parts.join(" + ");
 }
-

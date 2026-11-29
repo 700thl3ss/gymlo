@@ -1,6 +1,10 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getSessionUser } from "@/lib/auth";
+import {
+  getLastSessionSetsByExercise,
+  sortSetsByRoutineOrder,
+} from "@/lib/workout-helpers";
 
 export async function POST(request: Request) {
   try {
@@ -14,28 +18,10 @@ export async function POST(request: Request) {
     const userId = user.id;
 
     const body = await request.json();
-    const { routineId, name } = body;
+    const routineId = typeof body.routineId === "string" && body.routineId ? body.routineId : null;
+    const rawName = typeof body.name === "string" ? body.name.trim().slice(0, 120) : "";
 
-    // Check if there is already an unfinished active session for THIS user
-    const existingActive = await prisma.workoutSession.findFirst({
-      where: {
-        userId,
-        completedAt: null,
-      },
-    });
-
-    if (existingActive) {
-      return NextResponse.json(
-        {
-          success: false,
-          error: "You already have an active workout session in progress. Please finish or cancel it first.",
-          activeWorkoutId: existingActive.id,
-        },
-        { status: 400 }
-      );
-    }
-
-    let workoutName = name || "Quick Workout";
+    let workoutName = rawName || "Quick Workout";
     const initialSetsData: Array<{
       exerciseId: string;
       setNumber: number;
@@ -45,9 +31,11 @@ export async function POST(request: Request) {
       notes?: string | null;
     }> = [];
 
+    let validRoutineId: string | null = null;
+
     if (routineId) {
-      const routine = await prisma.routine.findUnique({
-        where: { id: routineId },
+      const routine = await prisma.routine.findFirst({
+        where: { id: routineId, userId },
         include: {
           exercises: {
             orderBy: { orderIndex: "asc" },
@@ -55,99 +43,135 @@ export async function POST(request: Request) {
         },
       });
 
-      if (routine) {
-        workoutName = routine.name;
+      if (!routine) {
+        return NextResponse.json(
+          { success: false, error: "Routine not found." },
+          { status: 404 }
+        );
+      }
 
-        // For each routine exercise, prepare the default sets
-        for (const re of routine.exercises) {
-          // Check last used weight/reps for this exercise — scoped to THIS SAME ROUTINE
-          // so each upper day variant has its own independent weight history
-          const lastSet = await prisma.workoutSet.findFirst({
-            where: {
-              exerciseId: re.exerciseId,
-              isCompleted: true,
-              workoutSession: {
-                userId,
-                routineId: routine.id, // ← routine-specific lookup
-              },
-            },
-            orderBy: {
-              completedAt: "desc",
-            },
+      validRoutineId = routine.id;
+      workoutName = routine.name;
+
+      const exerciseIds = routine.exercises.map((re) => re.exerciseId);
+      const lastSessionMap = await getLastSessionSetsByExercise(userId, exerciseIds, {
+        routineId: routine.id,
+      });
+
+      for (const re of routine.exercises) {
+        const prevSets = lastSessionMap[re.exerciseId] || [];
+        const fallbackPrev = prevSets[prevSets.length - 1];
+
+        let parsedNotesWeight = 0;
+        if (prevSets.length === 0 && re.notes) {
+          const parentheticalWeight = re.notes.match(/\((\d+(\.\d+)?)\s*lbs\)/i);
+          if (parentheticalWeight) {
+            parsedNotesWeight = parseFloat(parentheticalWeight[1]);
+          } else {
+            const atWeight = re.notes.match(/@\s*(\d+(\.\d+)?)\s*lbs/i);
+            if (atWeight) {
+              parsedNotesWeight = parseFloat(atWeight[1]);
+            }
+          }
+        }
+
+        let parsedTargetReps = 8;
+        if (re.targetReps) {
+          const repMatch = re.targetReps.match(/(\d+)/);
+          if (repMatch) parsedTargetReps = parseInt(repMatch[1], 10);
+        }
+
+        const numSets = Math.max(1, re.targetSets || 2);
+        for (let s = 1; s <= numSets; s++) {
+          const matchedPrev = prevSets.find((ps) => ps.setNumber === s) || fallbackPrev;
+          const defaultWeight = matchedPrev ? matchedPrev.weight : parsedNotesWeight;
+          const defaultReps = matchedPrev ? matchedPrev.reps : parsedTargetReps;
+          const defaultNotes = matchedPrev?.notes || re.notes || null;
+
+          initialSetsData.push({
+            exerciseId: re.exerciseId,
+            setNumber: s,
+            setType: "NORMAL",
+            weight: defaultWeight,
+            reps: defaultReps,
+            notes: defaultNotes,
           });
-
-          let defaultWeight = lastSet ? lastSet.weight : 0;
-          let defaultReps = lastSet ? lastSet.reps : 8;
-
-          // If no previous set exists, parse preset weight from routine notes
-          if (!lastSet && re.notes) {
-            const parentheticalWeight = re.notes.match(/\((\d+(\.\d+)?)\s*lbs\)/i);
-            if (parentheticalWeight) {
-              defaultWeight = parseFloat(parentheticalWeight[1]);
-            } else {
-              const atWeight = re.notes.match(/@\s*(\d+(\.\d+)?)\s*lbs/i);
-              if (atWeight) {
-                defaultWeight = parseFloat(atWeight[1]);
-              }
-            }
-
-            if (re.targetReps) {
-              const repMatch = re.targetReps.match(/(\d+)/);
-              if (repMatch) defaultReps = parseInt(repMatch[1], 10);
-            }
-          }
-
-          const numSets = re.targetSets || 2;
-          for (let s = 1; s <= numSets; s++) {
-            initialSetsData.push({
-              exerciseId: re.exerciseId,
-              setNumber: s,
-              setType: "NORMAL",
-              weight: defaultWeight,
-              reps: defaultReps,
-              notes: re.notes || null,
-            });
-          }
         }
       }
     }
 
-    const session = await prisma.workoutSession.create({
-      data: {
-        name: workoutName,
-        routineId: routineId || null,
-        userId,
-        startedAt: new Date(),
-        sets: {
-          create: initialSetsData,
+    const txResult = await prisma.$transaction(async (tx) => {
+      const existingActive = await tx.workoutSession.findFirst({
+        where: {
+          userId,
+          completedAt: null,
         },
-      },
-      include: {
-        routine: {
-          include: {
-            exercises: {
-              include: {
-                exercise: true,
-              },
-              orderBy: {
-                orderIndex: "asc",
+        select: { id: true },
+      });
+
+      if (existingActive) {
+        return { conflictId: existingActive.id, session: null };
+      }
+
+      const created = await tx.workoutSession.create({
+        data: {
+          name: workoutName,
+          routineId: validRoutineId,
+          userId,
+          startedAt: new Date(),
+          sets: {
+            create: initialSetsData,
+          },
+        },
+        include: {
+          routine: {
+            include: {
+              exercises: {
+                include: {
+                  exercise: true,
+                },
+                orderBy: {
+                  orderIndex: "asc",
+                },
               },
             },
           },
-        },
-        sets: {
-          include: {
-            exercise: true,
+          sets: {
+            include: {
+              exercise: true,
+            },
+            orderBy: {
+              setNumber: "asc",
+            },
           },
         },
-      },
+      });
+
+      return { conflictId: null, session: created };
     });
 
+    if (txResult.conflictId) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            "You already have an active workout session in progress. Please finish or discard it first.",
+          activeWorkoutId: txResult.conflictId,
+        },
+        { status: 400 }
+      );
+    }
+
+    const session = txResult.session!;
+    if (session.routine?.exercises?.length) {
+      session.sets = sortSetsByRoutineOrder(session.sets, session.routine.exercises);
+    }
+
     return NextResponse.json({ success: true, workout: session });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Failed to start workout:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to start workout" },
+      { success: false, error: "Failed to start workout" },
       { status: 500 }
     );
   }

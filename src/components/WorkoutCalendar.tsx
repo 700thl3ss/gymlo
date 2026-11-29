@@ -1,15 +1,21 @@
 "use client";
 
 import React, { useState } from "react";
-import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Clock, Dumbbell, Award, Flame, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Clock, Flame, Trash2, Pencil, Check, X } from "lucide-react";
 import { formatTime } from "@/lib/utils";
+import { CardioSessionItem, WorkoutSessionItem, WorkoutSetItem } from "@/lib/types";
 
 interface WorkoutCalendarProps {
-  workouts: any[];
-  cardioSessions?: any[];
+  workouts: WorkoutSessionItem[];
+  cardioSessions?: CardioSessionItem[];
   onDeleteWorkout?: (id: string) => Promise<void> | void;
   onDeleteCardio?: (id: string) => Promise<void> | void;
+  onUpdateWorkoutSets?: (workoutId: string, sets: WorkoutSetItem[]) => Promise<void>;
   unit?: "lbs" | "kg";
+}
+
+function toLocalDateStr(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 export function WorkoutCalendar({
@@ -17,15 +23,19 @@ export function WorkoutCalendar({
   cardioSessions = [],
   onDeleteWorkout,
   onDeleteCardio,
+  onUpdateWorkoutSets,
   unit = "lbs",
 }: WorkoutCalendarProps) {
   const [currentDate, setCurrentDate] = useState(() => new Date());
-  const [selectedDateStr, setSelectedDateStr] = useState<string>(() => {
-    const today = new Date();
-    return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
-  });
-  // Default sets breakdown minimized (empty set of expanded workout IDs)
+  const [selectedDateStr, setSelectedDateStr] = useState<string>(() => toLocalDateStr(new Date()));
+  // Sets breakdown minimized by default
   const [expandedWorkoutIds, setExpandedWorkoutIds] = useState<Set<string>>(new Set());
+  const [editingWorkoutId, setEditingWorkoutId] = useState<string | null>(null);
+  const [editedSets, setEditedSets] = useState<WorkoutSetItem[]>([]);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [confirmDeleteWorkoutId, setConfirmDeleteWorkoutId] = useState<string | null>(null);
+  const [confirmDeleteCardioId, setConfirmDeleteCardioId] = useState<string | null>(null);
 
   const toggleWorkoutExpand = (id: string) => {
     setExpandedWorkoutIds((prev) => {
@@ -36,22 +46,37 @@ export function WorkoutCalendar({
     });
   };
 
-  // Group workouts by local YYYY-MM-DD
-  const workoutsByDate: Record<string, any[]> = {};
+  const startEditingWorkout = (w: WorkoutSessionItem) => {
+    setEditingWorkoutId(w.id);
+    setEditedSets((w.sets || []).map((s) => ({ ...s })));
+    setExpandedWorkoutIds((prev) => new Set(prev).add(w.id));
+  };
+
+  const handleSaveEditedSets = async (workoutId: string) => {
+    if (!onUpdateWorkoutSets) return;
+    setSavingEdit(true);
+    try {
+      await onUpdateWorkoutSets(workoutId, editedSets);
+      setEditingWorkoutId(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const workoutsByDate: Record<string, WorkoutSessionItem[]> = {};
   for (const w of workouts) {
     const d = new Date(w.completedAt || w.startedAt);
-    const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const dateKey = toLocalDateStr(d);
     if (!workoutsByDate[dateKey]) {
       workoutsByDate[dateKey] = [];
     }
     workoutsByDate[dateKey].push(w);
   }
 
-  // Group cardio by local YYYY-MM-DD
-  const cardioByDate: Record<string, any[]> = {};
+  const cardioByDate: Record<string, CardioSessionItem[]> = {};
   for (const c of cardioSessions) {
     const d = new Date(c.completedAt || c.startedAt);
-    const dateKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const dateKey = toLocalDateStr(d);
     if (!cardioByDate[dateKey]) {
       cardioByDate[dateKey] = [];
     }
@@ -59,63 +84,48 @@ export function WorkoutCalendar({
   }
 
   const year = currentDate.getFullYear();
-  const month = currentDate.getMonth(); // 0-indexed
+  const month = currentDate.getMonth();
 
   const monthNames = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
   ];
 
-  const prevMonth = () => {
-    setCurrentDate(new Date(year, month - 1, 1));
-  };
-
-  const nextMonth = () => {
-    setCurrentDate(new Date(year, month + 1, 1));
-  };
+  const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1));
+  const nextMonth = () => setCurrentDate(new Date(year, month + 1, 1));
 
   const goToToday = () => {
     const now = new Date();
     setCurrentDate(new Date(now.getFullYear(), now.getMonth(), 1));
-    setSelectedDateStr(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`);
+    setSelectedDateStr(toLocalDateStr(now));
   };
 
-  // Days calculations
-  const firstDayOfWeek = new Date(year, month, 1).getDay(); // 0 (Sun) to 6 (Sat)
+  const firstDayOfWeek = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
   const days: Array<{ dayNum: number; dateStr: string; isCurrentMonth: boolean }> = [];
 
-  // Padding days from previous month
   const prevMonthDays = new Date(year, month, 0).getDate();
   for (let i = firstDayOfWeek - 1; i >= 0; i--) {
     const dayNum = prevMonthDays - i;
     const prevDate = new Date(year, month - 1, dayNum);
-    const dateStr = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`;
-    days.push({ dayNum, dateStr, isCurrentMonth: false });
+    days.push({ dayNum, dateStr: toLocalDateStr(prevDate), isCurrentMonth: false });
   }
 
-  // Days of current month
   for (let d = 1; d <= daysInMonth; d++) {
     const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
     days.push({ dayNum: d, dateStr, isCurrentMonth: true });
   }
 
-  // Trailing days to fill 35 or 42 grid cells
   const remainingCells = (7 - (days.length % 7)) % 7;
   for (let i = 1; i <= remainingCells; i++) {
     const nextDate = new Date(year, month + 1, i);
-    const dateStr = `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, "0")}-${String(i).padStart(2, "0")}`;
-    days.push({ dayNum: i, dateStr, isCurrentMonth: false });
+    days.push({ dayNum: i, dateStr: toLocalDateStr(nextDate), isCurrentMonth: false });
   }
 
   const selectedWorkouts = workoutsByDate[selectedDateStr] || [];
   const selectedCardio = cardioByDate[selectedDateStr] || [];
-
-  const todayStr = (() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  })();
+  const todayStr = toLocalDateStr(new Date());
 
   const CARDIO_ICONS: Record<string, string> = {
     walk: "🚶",
@@ -196,7 +206,6 @@ export function WorkoutCalendar({
                     : "opacity-40 bg-[var(--background)]/30 border-transparent"
                 }`}
               >
-                {/* Day Number and Activity Indicators */}
                 <div className="flex items-center justify-between">
                   <span
                     className={`text-xs font-mono font-bold ${
@@ -221,10 +230,9 @@ export function WorkoutCalendar({
                   </div>
                 </div>
 
-                {/* Workout & Cardio preview pill if logged */}
                 {hasActivity && (
                   <div className="mt-1 space-y-0.5 overflow-hidden">
-                    {dayWorkouts.slice(0, 1).map((w: any) => (
+                    {dayWorkouts.slice(0, 1).map((w) => (
                       <div
                         key={w.id}
                         className="text-[10px] font-semibold text-[var(--foreground)] truncate bg-[var(--background)] px-1 py-0.5 rounded border border-[var(--border)]"
@@ -232,7 +240,7 @@ export function WorkoutCalendar({
                         {w.name}
                       </div>
                     ))}
-                    {dayCardio.slice(0, 1).map((c: any) => (
+                    {dayCardio.slice(0, 1).map((c) => (
                       <div
                         key={c.id}
                         className="text-[10px] font-semibold text-[var(--foreground)] truncate bg-[var(--background)] px-1 py-0.5 rounded border border-amber-500/30 flex items-center gap-1"
@@ -280,16 +288,17 @@ export function WorkoutCalendar({
           </div>
         ) : (
           <div className="space-y-4">
-            {/* Logged Workouts for Day */}
             {selectedWorkouts.map((w) => {
               const isExpanded = expandedWorkoutIds.has(w.id);
+              const isEditing = editingWorkoutId === w.id;
+              const setsToShow = isEditing ? editedSets : w.sets || [];
 
               return (
                 <div
                   key={w.id}
                   className="bg-[var(--background)] border border-[var(--border)] rounded-xl p-4 space-y-3"
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h5 className="font-bold text-sm text-[var(--foreground)]">{w.name}</h5>
                       <div className="flex items-center gap-2 text-xs text-[var(--muted-foreground)] mt-0.5">
@@ -307,7 +316,6 @@ export function WorkoutCalendar({
                     </div>
 
                     <div className="flex items-center space-x-2">
-                      {/* Minimize / Expand Toggle Button */}
                       <button
                         onClick={() => toggleWorkoutExpand(w.id)}
                         className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--secondary)] transition-colors flex items-center space-x-1 border border-[var(--border)]"
@@ -320,19 +328,40 @@ export function WorkoutCalendar({
                         )}
                       </button>
 
+                      {onUpdateWorkoutSets && isExpanded && !isEditing && (
+                        <button
+                          onClick={() => startEditingWorkout(w)}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-[var(--accent)] hover:bg-[var(--secondary)] transition-colors flex items-center space-x-1 border border-[var(--border)]"
+                          title="Edit logged sets"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
+                        </button>
+                      )}
+
                       {onDeleteWorkout && (
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            if (confirm(`Discard "${w.name}" workout session? This will permanently delete it from your history.`)) {
-                              onDeleteWorkout(w.id);
+                            if (confirmDeleteWorkoutId !== w.id) {
+                              setConfirmDeleteWorkoutId(w.id);
+                              setTimeout(() => {
+                                setConfirmDeleteWorkoutId((prev) => (prev === w.id ? null : prev));
+                              }, 3000);
+                              return;
                             }
+                            setConfirmDeleteWorkoutId(null);
+                            onDeleteWorkout(w.id);
                           }}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 transition-colors flex items-center space-x-1 border border-transparent hover:border-red-500/20"
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 border ${
+                            confirmDeleteWorkoutId === w.id
+                              ? "bg-red-500/15 text-red-400 border-red-500/30"
+                              : "text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 border-transparent hover:border-red-500/20"
+                          }`}
                           title="Discard this workout"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
-                          <span>Discard</span>
+                          <span>{confirmDeleteWorkoutId === w.id ? "Confirm?" : "Discard"}</span>
                         </button>
                       )}
                     </div>
@@ -340,39 +369,91 @@ export function WorkoutCalendar({
 
                   {w.notes && (
                     <p className="text-xs text-[var(--muted-foreground)] italic bg-[var(--card)] p-2.5 rounded-lg border border-[var(--border)]">
-                      "{w.notes}"
+                      &ldquo;{w.notes}&rdquo;
                     </p>
                   )}
 
-                  {/* Sets Breakdown (Minimized by default, toggled open on click) */}
                   {isExpanded && (
-                    <div className="space-y-1.5 pt-1 border-t border-[var(--border)]">
-                      {w.sets?.map((s: any) => (
+                    <div className="space-y-1.5 pt-2 border-t border-[var(--border)]">
+                      {setsToShow.map((s) => (
                         <div
                           key={s.id}
-                          className="flex items-center justify-between py-1 px-2.5 bg-[var(--card)] rounded-lg text-xs border border-[var(--border)]"
+                          className="flex items-center justify-between gap-2 py-1.5 px-2.5 bg-[var(--card)] rounded-lg text-xs border border-[var(--border)]"
                         >
-                          <div className="flex items-center space-x-2">
-                            <span className="font-semibold text-[var(--foreground)]">
+                          <div className="flex items-center space-x-2 min-w-0">
+                            <span className="font-semibold text-[var(--foreground)] truncate">
                               {s.exercise?.name}
                             </span>
-                            <span className="text-[10px] text-[var(--muted-foreground)]">
+                            <span className="text-[10px] text-[var(--muted-foreground)] shrink-0">
                               Set {s.setNumber}
                             </span>
                           </div>
-                          <div className="font-mono text-[var(--foreground)]">
-                            <span className="text-[var(--accent)] font-bold">{s.weight} {unit}</span> × {s.reps} reps
-                            {s.rpe && <span className="text-[var(--muted-foreground)] ml-1">@RPE{s.rpe}</span>}
-                          </div>
+                          {isEditing ? (
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <input
+                                type="number"
+                                inputMode="decimal"
+                                min="0"
+                                step="0.5"
+                                value={s.weight}
+                                onChange={(e) => {
+                                  const val = Math.max(0, parseFloat(e.target.value) || 0);
+                                  setEditedSets((prev) =>
+                                    prev.map((es) => (es.id === s.id ? { ...es, weight: val } : es))
+                                  );
+                                }}
+                                className="w-16 text-center font-mono bg-[var(--background)] border border-[var(--border)] rounded px-1.5 py-1 text-xs"
+                              />
+                              <span className="text-[var(--muted-foreground)]">{unit} ×</span>
+                              <input
+                                type="number"
+                                inputMode="numeric"
+                                min="0"
+                                step="1"
+                                value={s.reps}
+                                onChange={(e) => {
+                                  const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+                                  setEditedSets((prev) =>
+                                    prev.map((es) => (es.id === s.id ? { ...es, reps: val } : es))
+                                  );
+                                }}
+                                className="w-12 text-center font-mono bg-[var(--background)] border border-[var(--border)] rounded px-1.5 py-1 text-xs"
+                              />
+                            </div>
+                          ) : (
+                            <div className="font-mono text-[var(--foreground)] shrink-0">
+                              <span className="text-[var(--accent)] font-bold">{s.weight} {unit}</span> × {s.reps} reps
+                              {s.rpe && <span className="text-[var(--muted-foreground)] ml-1">@RPE{s.rpe}</span>}
+                            </div>
+                          )}
                         </div>
                       ))}
+
+                      {isEditing && (
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setEditingWorkoutId(null)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold text-[var(--muted-foreground)] hover:bg-[var(--secondary)] flex items-center gap-1"
+                          >
+                            <X className="w-3.5 h-3.5" /> Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingEdit}
+                            onClick={() => handleSaveEditedSets(w.id)}
+                            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-[var(--accent)] text-[var(--accent-foreground)] flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Check className="w-3.5 h-3.5" /> {savingEdit ? "Saving..." : "Save Changes"}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
 
-            {/* Logged Cardio for Day */}
             {selectedCardio.length > 0 && (
               <div className="space-y-2 pt-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--muted-foreground)] flex items-center gap-1.5">
@@ -411,7 +492,7 @@ export function WorkoutCalendar({
                         </div>
                         {c.notes && (
                           <p className="text-[11px] text-[var(--muted-foreground)] italic mt-0.5">
-                            "{c.notes}"
+                            &ldquo;{c.notes}&rdquo;
                           </p>
                         )}
                       </div>
@@ -420,15 +501,25 @@ export function WorkoutCalendar({
                     {onDeleteCardio && (
                       <button
                         onClick={() => {
-                          if (confirm(`Delete this cardio session?`)) {
-                            onDeleteCardio(c.id);
+                          if (confirmDeleteCardioId !== c.id) {
+                            setConfirmDeleteCardioId(c.id);
+                            setTimeout(() => {
+                              setConfirmDeleteCardioId((prev) => (prev === c.id ? null : prev));
+                            }, 3000);
+                            return;
                           }
+                          setConfirmDeleteCardioId(null);
+                          onDeleteCardio(c.id);
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 transition-colors flex items-center space-x-1 border border-transparent hover:border-red-500/20"
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center space-x-1 border ${
+                          confirmDeleteCardioId === c.id
+                            ? "bg-red-500/15 text-red-400 border-red-500/30"
+                            : "text-[var(--muted-foreground)] hover:text-red-500 hover:bg-red-500/10 border-transparent hover:border-red-500/20"
+                        }`}
                         title="Delete cardio session"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                        <span>Discard</span>
+                        <span>{confirmDeleteCardioId === c.id ? "Confirm?" : "Discard"}</span>
                       </button>
                     )}
                   </div>

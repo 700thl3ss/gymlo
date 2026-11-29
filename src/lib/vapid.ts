@@ -1,14 +1,22 @@
 import webpush from "web-push";
 import { VAPID_PUBLIC_KEY } from "./vapid-client";
 
-export const VAPID_PRIVATE_KEY =
-  process.env.VAPID_PRIVATE_KEY ||
-  "aC2Kl8HToHvb3QkvhJ2H_fILBJwChYSbyxIqh29XJxk";
+let initialized = false;
 
-export const VAPID_SUBJECT =
-  process.env.VAPID_SUBJECT || "mailto:support@gymlo.app";
+export function getWebPush(): typeof webpush | null {
+  const privateKey = process.env.VAPID_PRIVATE_KEY;
+  const subject = process.env.VAPID_SUBJECT || "mailto:support@gymlo.app";
 
-// Initialize web-push configuration once on server
-webpush.setVapidDetails(VAPID_SUBJECT, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
+  if (!VAPID_PUBLIC_KEY || !privateKey) {
+    return null;
+  }
+
+  if (!initialized) {
+    webpush.setVapidDetails(subject, VAPID_PUBLIC_KEY, privateKey);
+    initialized = true;
+  }
+
+  return webpush;
+}
 
 export { webpush, VAPID_PUBLIC_KEY };

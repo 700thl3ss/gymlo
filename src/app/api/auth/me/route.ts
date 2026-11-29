@@ -6,7 +6,6 @@ export async function GET(request: Request) {
   try {
     const user = await getSessionUser(request);
 
-    // Also check if any password-registered user exists in system
     const realUserCount = await prisma.user.count({
       where: { passwordHash: { not: null } },
     });
@@ -16,10 +15,10 @@ export async function GET(request: Request) {
       user: user || null,
       isFirstSetup: realUserCount === 0,
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error("Auth me error:", error);
     return NextResponse.json(
-      { success: false, error: error.message || "Failed to fetch session" },
+      { success: false, error: "Failed to fetch session" },
       { status: 500 }
     );
   }
