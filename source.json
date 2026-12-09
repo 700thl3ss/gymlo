@@ -1,0 +1,21 @@
+{
+  "name": "Gymlo",
+  "identifier": "com.gymlo.source",
+  "subtitle": "Native iOS workout tracker with OS-level rest timer alerts",
+  "iconURL": "https://raw.githubusercontent.com/700thl3ss/gymlo/main/ios/GymloApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "tintColor": "#976232",
+  "apps": [
+    {
+      "name": "Gymlo",
+      "bundleIdentifier": "com.gymlo.app",
+      "developerName": "Gymlo",
+      "subtitle": "Minimalist gym tracker, plate calculator, PRs & native rest timer",
+      "localizedDescription": "Native SwiftUI iOS client for Gymlo synced with your live account, featuring Marlo Mode, imperial plate calculator, routine builder, PR tracking, calendar history, cardio stopwatch, and reliable native local rest timer notifications.",
+      "iconURL": "https://raw.githubusercontent.com/700thl3ss/gymlo/main/ios/GymloApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#976232",
+      "category": "lifestyle",
+      "versions": []
+    }
+  ],
+  "news": []
+}
