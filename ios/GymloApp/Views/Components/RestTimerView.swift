@@ -270,7 +270,7 @@ struct RestTimerView: View {
                             let granted = await restTimer.requestNotificationPermission()
                             if !granted, restTimer.notificationStatus == .denied,
                                let url = URL(string: UIApplication.openSettingsURLString) {
-                                UIApplication.shared.open(url)
+                                _ = await UIApplication.shared.open(url)
                             }
                         }
                     } label: {

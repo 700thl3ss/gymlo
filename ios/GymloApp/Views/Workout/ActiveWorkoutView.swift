@@ -1117,7 +1117,7 @@ private struct WorkoutSetRowView: View {
     }
 
     private var isWarmup: Bool {
-        set.resolvedSetType == .warmup
+        return self.set.resolvedSetType == .warmup
     }
 
     private var beatsWeight: Bool {
@@ -1163,234 +1163,14 @@ private struct WorkoutSetRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                // Set Number & Set Type Cycler
-                Button {
-                    onCycleSetType()
-                } label: {
-                    VStack(spacing: 2) {
-                        Text("\(set.setNumber)")
-                            .font(.subheadline.weight(.bold).monospacedDigit())
-                            .foregroundStyle(palette.foreground)
-
-                        if let badge = set.resolvedSetType.badgeText {
-                            Text(badge)
-                                .font(.system(size: 9, weight: .black))
-                                .foregroundStyle(setTypeColor)
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1)
-                                .background(setTypeColor.opacity(0.15))
-                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .stroke(setTypeColor.opacity(0.4), lineWidth: 1)
-                                )
-                        }
-                    }
-                    .frame(width: 40, minHeight: 38)
-                    .background(palette.card)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(palette.border, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Set \(set.setNumber), tap to change set type")
-
-                // Weight Input
-                ZStack(alignment: .topTrailing) {
-                    TextField(weightPlaceholder, text: $weightText)
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.center)
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 6)
-                        .frame(height: 38)
-                        .background(palette.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(beatsWeight ? palette.amber : palette.border, lineWidth: beatsWeight ? 1.5 : 1)
-                        )
-                        .onChange(of: weightText) { _, newText in
-                            let filtered = sanitizeDecimalInput(newText)
-                            if filtered != newText {
-                                weightText = filtered
-                                return
-                            }
-                            let parsed = Double(filtered) ?? 0
-                            if abs(parsed - set.weight) > 0.0001 {
-                                onWeightChanged(parsed)
-                            }
-                        }
-
-                    if beatsWeight {
-                        Circle()
-                            .fill(palette.amber)
-                            .frame(width: 9, height: 9)
-                            .overlay(
-                                Circle()
-                                    .stroke(palette.card, lineWidth: 1.5)
-                            )
-                            .offset(x: 3, y: -3)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                // Reps Input
-                ZStack(alignment: .topTrailing) {
-                    TextField(repsPlaceholder, text: $repsText)
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.center)
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(palette.foreground)
-                        .padding(.horizontal, 6)
-                        .frame(height: 38)
-                        .background(palette.card)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(beatsReps ? palette.amber : palette.border, lineWidth: beatsReps ? 1.5 : 1)
-                        )
-                        .onChange(of: repsText) { _, newText in
-                            let filtered = newText.filter { $0.isNumber }
-                            if filtered != newText {
-                                repsText = filtered
-                                return
-                            }
-                            let parsed = Int(filtered) ?? 0
-                            if parsed != set.reps {
-                                onRepsChanged(parsed)
-                            }
-                        }
-
-                    if beatsReps {
-                        Circle()
-                            .fill(palette.amber)
-                            .frame(width: 9, height: 9)
-                            .overlay(
-                                Circle()
-                                    .stroke(palette.card, lineWidth: 1.5)
-                            )
-                            .offset(x: 3, y: -3)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                // Complete & 2-Tap Delete
-                HStack(spacing: 6) {
-                    Button {
-                        onToggleComplete()
-                    } label: {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 14, weight: .black))
-                            .foregroundStyle(set.isCompleted ? palette.accentForeground : palette.mutedForeground)
-                            .frame(width: 36, height: 36)
-                            .background(set.isCompleted ? palette.accent : palette.secondary)
-                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(set.isCompleted ? palette.accent : palette.border, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(set.isCompleted ? "Mark set incomplete" : "Complete set")
-
-                    Button {
-                        onDeleteTap()
-                    } label: {
-                        if isConfirmingDelete {
-                            Text("Del?")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(palette.destructive)
-                                .padding(.horizontal, 5)
-                                .frame(height: 30)
-                                .background(palette.destructive.opacity(0.14))
-                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(palette.destructive.opacity(0.45), lineWidth: 1)
-                                )
-                        } else {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(palette.mutedForeground)
-                                .frame(width: 28, height: 30)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Delete set")
-                }
-                .frame(width: 72, alignment: .center)
+                setTypeButton
+                weightInputField
+                repsInputField
+                actionButtons
             }
 
-            // Plate Breakdown & Quick-Adders for Plate-Loaded Exercises
             if isPlateLoaded {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
-                        Text("Plates/Side:")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(palette.mutedForeground)
-                        Text(
-                            GymloHelpers.formatPlateBreakdown(
-                                totalWeight: plateDisplayWeight,
-                                isBarbell: isBarbell,
-                                unit: unit
-                            )
-                        )
-                        .font(.caption2.weight(.bold).monospaced())
-                        .foregroundStyle(palette.accent)
-                        .lineLimit(1)
-                    }
-
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(GymloConstants.plateQuickAddersLbs, id: \.self) { increment in
-                                Button {
-                                    let next = ((set.weight + increment) * 100).rounded() / 100
-                                    onWeightChanged(next)
-                                } label: {
-                                    Text("+\(GymloHelpers.formatWeight(increment))")
-                                        .font(.caption2.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(palette.foreground)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 5)
-                                        .background(palette.secondary)
-                                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .stroke(palette.border, lineWidth: 1)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            Button {
-                                weightText = ""
-                                onWeightChanged(0)
-                            } label: {
-                                Text("Clear")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(palette.mutedForeground)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 5)
-                                    .background(palette.card)
-                                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                            .stroke(palette.border, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(.top, 4)
-                .overlay(alignment: .top) {
-                    Rectangle()
-                        .fill(palette.border.opacity(0.6))
-                        .frame(height: 1)
-                }
+                plateControlsSection
             }
         }
         .padding(10)
@@ -1411,6 +1191,238 @@ private struct WorkoutSetRowView: View {
             if currentParsed != newValue {
                 repsText = newValue > 0 ? "\(newValue)" : ""
             }
+        }
+    }
+
+    private var setTypeButton: some View {
+        Button {
+            onCycleSetType()
+        } label: {
+            VStack(spacing: 2) {
+                Text("\(set.setNumber)")
+                    .font(.subheadline.weight(.bold).monospacedDigit())
+                    .foregroundStyle(palette.foreground)
+
+                if let badge = set.resolvedSetType.badgeText {
+                    Text(badge)
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(setTypeColor)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(setTypeColor.opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(setTypeColor.opacity(0.4), lineWidth: 1)
+                        )
+                }
+            }
+            .frame(width: 40, minHeight: 38)
+            .background(palette.card)
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(palette.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Set \(set.setNumber), tap to change set type")
+    }
+
+    private var weightInputField: some View {
+        ZStack(alignment: .topTrailing) {
+            TextField(weightPlaceholder, text: $weightText)
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.center)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(palette.foreground)
+                .padding(.horizontal, 6)
+                .frame(height: 38)
+                .background(palette.card)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(beatsWeight ? palette.amber : palette.border, lineWidth: beatsWeight ? 1.5 : 1)
+                )
+                .onChange(of: weightText) { _, newText in
+                    let filtered = sanitizeDecimalInput(newText)
+                    if filtered != newText {
+                        weightText = filtered
+                        return
+                    }
+                    let parsed = Double(filtered) ?? 0
+                    if abs(parsed - set.weight) > 0.0001 {
+                        onWeightChanged(parsed)
+                    }
+                }
+
+            if beatsWeight {
+                Circle()
+                    .fill(palette.amber)
+                    .frame(width: 9, height: 9)
+                    .overlay(
+                        Circle()
+                            .stroke(palette.card, lineWidth: 1.5)
+                    )
+                    .offset(x: 3, y: -3)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var repsInputField: some View {
+        ZStack(alignment: .topTrailing) {
+            TextField(repsPlaceholder, text: $repsText)
+                .keyboardType(.numberPad)
+                .multilineTextAlignment(.center)
+                .font(.subheadline.weight(.bold).monospacedDigit())
+                .foregroundStyle(palette.foreground)
+                .padding(.horizontal, 6)
+                .frame(height: 38)
+                .background(palette.card)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(beatsReps ? palette.amber : palette.border, lineWidth: beatsReps ? 1.5 : 1)
+                )
+                .onChange(of: repsText) { _, newText in
+                    let filtered = newText.filter { $0.isNumber }
+                    if filtered != newText {
+                        repsText = filtered
+                        return
+                    }
+                    let parsed = Int(filtered) ?? 0
+                    if parsed != set.reps {
+                        onRepsChanged(parsed)
+                    }
+                }
+
+            if beatsReps {
+                Circle()
+                    .fill(palette.amber)
+                    .frame(width: 9, height: 9)
+                    .overlay(
+                        Circle()
+                            .stroke(palette.card, lineWidth: 1.5)
+                    )
+                    .offset(x: 3, y: -3)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: 6) {
+            Button {
+                onToggleComplete()
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 14, weight: .black))
+                    .foregroundStyle(set.isCompleted ? palette.accentForeground : palette.mutedForeground)
+                    .frame(width: 36, height: 36)
+                    .background(set.isCompleted ? palette.accent : palette.secondary)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(set.isCompleted ? palette.accent : palette.border, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(set.isCompleted ? "Mark set incomplete" : "Complete set")
+
+            Button {
+                onDeleteTap()
+            } label: {
+                if isConfirmingDelete {
+                    Text("Del?")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(palette.destructive)
+                        .padding(.horizontal, 5)
+                        .frame(height: 30)
+                        .background(palette.destructive.opacity(0.14))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(palette.destructive.opacity(0.45), lineWidth: 1)
+                        )
+                } else {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(palette.mutedForeground)
+                        .frame(width: 28, height: 30)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete set")
+        }
+        .frame(width: 72, alignment: .center)
+    }
+
+    private var plateControlsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Text("Plates/Side:")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(palette.mutedForeground)
+                Text(
+                    GymloHelpers.formatPlateBreakdown(
+                        totalWeight: plateDisplayWeight,
+                        isBarbell: isBarbell,
+                        unit: unit
+                    )
+                )
+                .font(.caption2.weight(.bold).monospaced())
+                .foregroundStyle(palette.accent)
+                .lineLimit(1)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(GymloConstants.plateQuickAddersLbs, id: \.self) { increment in
+                        Button {
+                            let next = ((set.weight + increment) * 100).rounded() / 100
+                            onWeightChanged(next)
+                        } label: {
+                            Text("+\(GymloHelpers.formatWeight(increment))")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(palette.foreground)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(palette.secondary)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(palette.border, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        weightText = ""
+                        onWeightChanged(0)
+                    } label: {
+                        Text("Clear")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(palette.mutedForeground)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(palette.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(palette.border, lineWidth: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(.top, 4)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(palette.border.opacity(0.6))
+                .frame(height: 1)
         }
     }
 
