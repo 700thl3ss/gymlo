@@ -1217,7 +1217,7 @@ private struct WorkoutSetRowView: View {
                         )
                 }
             }
-            .frame(width: 40, minHeight: 38)
+            .frame(minWidth: 40, maxWidth: 40, minHeight: 38)
             .background(palette.card)
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
