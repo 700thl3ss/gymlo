@@ -14,7 +14,17 @@
       "iconURL": "https://raw.githubusercontent.com/700thl3ss/gymlo/main/ios/GymloApp/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#976232",
       "category": "lifestyle",
-      "versions": []
+      "versions": [
+        {
+          "version": "1.0.3",
+          "buildVersion": "3",
+          "date": "2026-12-09T06:19:53Z",
+          "localizedDescription": "Fix mixed frame arguments in ActiveWorkoutView",
+          "downloadURL": "https://github.com/700thl3ss/gymlo/releases/download/v1.0.3/Gymlo.ipa",
+          "size": 1876039,
+          "minOSVersion": "17.0"
+        }
+      ]
     }
   ],
   "news": []
